@@ -110,7 +110,7 @@ Loki-YouTube-Downloader/
 ├── Loki.spec             # Konfiguracja PyInstallera
 ├── build.ps1             # Lokalny build deweloperski (jedna komenda)
 ├── .github/
-│   ├── workflows/        # CI (build dev) i Release (build wydania z tagu)
+│   ├── workflows/        # Release — build wydania po wypchnięciu tagu
 │   ├── scripts/          # release_notes.py — walidacja changelogu z tagu
 │   └── dependabot.yml    # Aktualizacje akcji i narzędzi budowania
 ├── assets/               # Logo i ikony
@@ -158,9 +158,6 @@ są obok pliku `.exe` przy pierwszym uruchomieniu.
 
 > Jeśli PowerShell blokuje uruchamianie skryptów, wykonaj jednorazowo:
 > `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`
-
-Każdy push do `main` i każdy pull request buduje taki sam plik dev w GitHub Actions
-(workflow **CI build (dev)**, artefakt dostępny przez 14 dni).
 
 **Wydanie (tylko GitHub Actions):**
 
@@ -313,7 +310,7 @@ Loki-YouTube-Downloader/
 ├── Loki.spec             # PyInstaller configuration
 ├── build.ps1             # Local development build (one command)
 ├── .github/
-│   ├── workflows/        # CI (dev build) and Release (release build from a tag)
+│   ├── workflows/        # Release — release build when a tag is pushed
 │   ├── scripts/          # release_notes.py — validates the changelog in a tag
 │   └── dependabot.yml    # Updates for actions and build tools
 ├── assets/               # Logo & icons
@@ -360,9 +357,6 @@ changes. The `bin/` (FFmpeg) and `config/` (settings) folders are created next t
 
 > If PowerShell blocks script execution, run once:
 > `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`
-
-Every push to `main` and every pull request builds the same dev executable on GitHub Actions
-(**CI build (dev)** workflow, artifact kept for 14 days).
 
 **Release (GitHub Actions only):**
 
