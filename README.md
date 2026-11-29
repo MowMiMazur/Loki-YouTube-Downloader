@@ -165,7 +165,9 @@ są obok pliku `.exe` przy pierwszym uruchomieniu.
 2. Przygotuj changelog w pliku (np. `notes.md`) i sprawdź jego składnię:
    `python .github/scripts/release_notes.py v1.2.3 --file notes.md`
 3. Utwórz **adnotowany** tag z tą treścią i wypchnij go:
-   `git tag -a v1.2.3 -F notes.md` → `git push origin v1.2.3`
+   `git tag -a v1.2.3 --cleanup=whitespace -F notes.md` → `git push origin v1.2.3`
+   (`--cleanup=whitespace` jest konieczne — bez niego git usuwa linie zaczynające się od `#`,
+   czyli wszystkie nagłówki changelogu)
 4. Workflow **Release** sprawdza, że tag zgadza się z `APP_VERSION` i leży na `main`, waliduje changelog,
    buduje `Loki-v1.2.3.exe`, dołącza sumę SHA-256 i podpisaną atestację pochodzenia, po czym tworzy
    **szkic** wydania z treścią tagu. Po sprawdzeniu pliku kliknij *Publish release*.
@@ -364,7 +366,9 @@ changes. The `bin/` (FFmpeg) and `config/` (settings) folders are created next t
 2. Write the changelog to a file (e.g. `notes.md`) and check its syntax:
    `python .github/scripts/release_notes.py v1.2.3 --file notes.md`
 3. Create an **annotated** tag with it and push the tag:
-   `git tag -a v1.2.3 -F notes.md` → `git push origin v1.2.3`
+   `git tag -a v1.2.3 --cleanup=whitespace -F notes.md` → `git push origin v1.2.3`
+   (`--cleanup=whitespace` is required — without it git drops every line starting with `#`,
+   i.e. all the changelog headings)
 4. The **Release** workflow checks that the tag matches `APP_VERSION` and sits on `main`, validates the
    changelog, builds `Loki-v1.2.3.exe`, adds a SHA-256 checksum and a signed provenance attestation, then
    creates a **draft** release with the tag's text. Check the file and press *Publish release*.

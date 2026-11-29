@@ -73,7 +73,7 @@ def tag_message(tag: str) -> str:
     if kind.stdout.decode().strip() != "tag":
         raise NotesError(
             f"Tag {tag} is lightweight — release notes live in an annotated tag. "
-            f"Recreate it with: git tag -a {tag} -F notes.md"
+            f"Recreate it with: git tag -a {tag} --cleanup=whitespace -F notes.md"
         )
     raw = _git("cat-file", "-p", ref)
     if raw.returncode != 0:
@@ -245,6 +245,10 @@ def main() -> int:
     if errors:
         source = args.file or f"tag {args.tag}"
         print(f"Release notes in {source} are invalid:", file=sys.stderr)
+        if not args.file and not re.search(r"(?m)^#", notes):
+            # git tag's default --cleanup=strip treats "#" lines as comments.
+            errors.insert(0, "the tag has no headings at all - it was probably created without "
+                             f"--cleanup=whitespace (git tag -a {args.tag} --cleanup=whitespace -F notes.md)")
         for e in errors:
             print(f"::error title=Release notes::{e}" if _ANNOTATE else f"  - {e}", file=sys.stderr)
         return 1
