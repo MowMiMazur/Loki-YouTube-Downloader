@@ -13,7 +13,7 @@ import webbrowser
 
 import webview
 
-from . import APP_VERSION, cookies, ffmpeg, info, paths, updates
+from . import APP_DISPLAY_VERSION, APP_VERSION, cookies, ffmpeg, info, paths, updates
 from .downloader import Callbacks, DownloadJob, DownloadRequest
 from .logger import strip_ansi
 from .settings import SettingsManager
@@ -47,7 +47,7 @@ class Api:
     # Settings
     # ------------------------------------------------------------------ #
     def app_version(self) -> str:
-        return APP_VERSION
+        return APP_DISPLAY_VERSION
 
     def get_settings(self) -> dict:
         return self.settings.all()

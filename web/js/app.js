@@ -82,7 +82,11 @@ document.addEventListener("DOMContentLoaded", () => {
 });
 
 function loadAppVersion() {
-  api().app_version().then((v) => { $("#app-version").textContent = "v" + v; });
+  api().app_version().then((v) => {
+    const el = $("#app-version");
+    el.textContent = "v" + v;
+    el.classList.toggle("is-dev", /-dev/.test(v));   // dev build: not a release
+  });
 }
 
 /* ---------- Language ---------- */

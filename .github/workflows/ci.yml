@@ -1,0 +1,60 @@
+# Builds a DEV executable for every push to main and every pull request, so a
+# broken build shows up before a release tag is pushed. The artifact is marked
+# as a dev build (version suffix, [DEV] title, pre-release file flag) and is
+# kept for 14 days. Release executables come only from release.yml.
+
+name: CI build (dev)
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - LICENSE
+      - NOTICE
+      - assets/screenshot.jpg
+  pull_request:
+    paths-ignore:
+      - "**.md"
+      - LICENSE
+      - NOTICE
+      - assets/screenshot.jpg
+  workflow_dispatch:
+
+# Nothing by default; each job asks for what it needs.
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build dev executable
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Build
+        id: build
+        shell: pwsh
+        run: ./build.ps1
+
+      - name: Upload dev executable
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.build.outputs.name }}
+          path: ${{ steps.build.outputs.exe }}
+          if-no-files-found: error
+          retention-days: 14

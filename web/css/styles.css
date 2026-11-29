@@ -90,6 +90,11 @@ body > *:not(.frost-glow):not(.modal-backdrop):not(.select-menu) { position: rel
   font-size: 11px; color: var(--muted); letter-spacing: 0.08em;
   border: 1px solid var(--line-soft); padding: 3px 9px;
 }
+/* Development build (anything not built by the release workflow) */
+.app-version.is-dev {
+  color: #e39a6b; border-color: rgba(227,154,107,0.45);
+  background: rgba(227,154,107,0.08);
+}
 
 /* Header badge — shown only when the API reports a newer release */
 .update-badge {

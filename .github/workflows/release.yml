@@ -1,0 +1,158 @@
+# Release pipeline: push an annotated tag vX.Y.Z whose message holds the
+# changelog (see README / .github/scripts/release_notes.py for the layout).
+#
+#   build    (read-only token) checks the tag, validates the notes, builds the
+#            release executable and its SHA-256 checksum.
+#   publish  (write token, "release" environment) signs build provenance and
+#            creates a DRAFT GitHub release with the tag's notes and the files.
+#
+# The draft is published by hand after a quick check of the executable.
+# The build job runs third-party code (pip packages, PyInstaller), so it gets
+# no write access and no OIDC token; only the small publish job does.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build release executable
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0            # needed to check the tag is on main
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Verify tag
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          # checkout can leave a tag-triggered ref as a lightweight tag; fetch
+          # the real (annotated) tag object so its message is readable.
+          git fetch --force --no-tags origin "+refs/tags/${env:TAG}:refs/tags/${env:TAG}"
+          if ($LASTEXITCODE -ne 0) { throw "Cannot fetch tag $env:TAG" }
+
+          $init = Get-Content -Raw -Encoding utf8 loki/__init__.py
+          if ($init -notmatch '(?m)^APP_VERSION\s*=\s*"(\d+\.\d+\.\d+)"') { throw "APP_VERSION not found" }
+          if ("v$($Matches[1])" -ne $env:TAG) {
+            Write-Output "::error::Tag $env:TAG does not match APP_VERSION $($Matches[1]) in loki/__init__.py"
+            exit 1
+          }
+
+          git merge-base --is-ancestor $env:GITHUB_SHA origin/main
+          if ($LASTEXITCODE -ne 0) {
+            Write-Output "::error::Tag $env:TAG points at a commit that is not on main"
+            exit 1
+          }
+
+      - name: Validate release notes
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/release" | Out-Null
+          python .github/scripts/release_notes.py $env:TAG --out "$env:RUNNER_TEMP/release/release-notes.md"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Build
+        id: build
+        shell: pwsh
+        run: ./build.ps1 -Release
+
+      - name: Checksum
+        shell: pwsh
+        env:
+          EXE: ${{ steps.build.outputs.exe }}
+          NAME: ${{ steps.build.outputs.name }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $out = "$env:RUNNER_TEMP/release"
+          Copy-Item $env:EXE "$out/$env:NAME"
+          $hash = (Get-FileHash "$out/$env:NAME" -Algorithm SHA256).Hash.ToLower()
+          # sha256sum format, so `sha256sum -c` works on it
+          [IO.File]::WriteAllText("$out/$env:NAME.sha256", "$hash  $env:NAME`n")
+          "SHA-256: ``$hash``" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Create draft release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: release
+      url: ${{ github.server_url }}/${{ github.repository }}/releases
+    permissions:
+      contents: write        # create the release, upload files
+      id-token: write        # OIDC for the provenance signature
+      attestations: write    # store the attestation
+    steps:
+      - name: Download release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: dist
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/Loki-v*.exe
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cd dist
+          files=(Loki-v*.exe Loki-v*.exe.sha256)
+
+          if state=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [ "$state" != "true" ]; then
+              echo "::error::Release $TAG is already published - its files are not replaced."
+              exit 1
+            fi
+            echo "Draft $TAG exists - refreshing its notes and files."
+            gh release edit "$TAG" --notes-file release-notes.md
+            gh release upload "$TAG" "${files[@]}" --clobber
+          else
+            gh release create "$TAG" --draft --verify-tag --title "$TAG" \
+              --notes-file release-notes.md "${files[@]}"
+          fi
+
+          {
+            echo "### Draft release $TAG ready"
+            echo
+            echo "Review it and press **Publish release**: $GITHUB_SERVER_URL/$GH_REPO/releases"
+            echo
+            echo "Verify a download: \`gh attestation verify ${files[0]} -R $GH_REPO\`"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -106,8 +106,13 @@ Loki obsługuje dwa sposoby:
 Loki-YouTube-Downloader/
 ├── main.py               # Punkt wejścia
 ├── requirements.txt
+├── requirements-build.txt # Przypięte narzędzia budowania (PyInstaller)
 ├── Loki.spec             # Konfiguracja PyInstallera
-├── build.ps1             # Skrypt budowania dla Windows (jedna komenda)
+├── build.ps1             # Lokalny build deweloperski (jedna komenda)
+├── .github/
+│   ├── workflows/        # CI (build dev) i Release (build wydania z tagu)
+│   ├── scripts/          # release_notes.py — walidacja changelogu z tagu
+│   └── dependabot.yml    # Aktualizacje akcji i narzędzi budowania
 ├── assets/               # Logo i ikony
 ├── fonts/                # Noto Sans
 ├── loki/                 # Backend (logika)
@@ -137,17 +142,65 @@ Loki-YouTube-Downloader/
 
 ### Budowanie pliku wykonywalnego
 
+**Build deweloperski (lokalnie):**
+
 ```powershell
-.\build.ps1
+.uild.ps1
 ```
 
-Skrypt pyta o numer wersji, stempluje ją w projekcie, doinstalowuje brakujące zależności i PyInstallera,
-buduje jednoplikowy program dla Windows (dołączając katalogi `web/`, `assets/` i `fonts/`), po czym
-zapisuje wynik do `exec/Loki-v{wersja}.exe` i sprząta po sobie. Katalogi `bin/` (FFmpeg) oraz `config/`
-(ustawienia) tworzone są obok pliku `.exe` przy pierwszym uruchomieniu.
+Skrypt odczytuje wersję z `loki/__init__.py` (niczego w nim nie zmienia), doinstalowuje brakujące zależności
+i PyInstallera, buduje jednoplikowy program dla Windows (dołączając katalogi `web/`, `assets/` i `fonts/`),
+zapisuje wynik do `exec/Loki-v{wersja}-dev-{commit}.exe` i sprząta po sobie. Build deweloperski jest
+wyraźnie oznaczony: plakietka `v{wersja}-dev+{commit}` w aplikacji, `[DEV]` w tytule okna oraz opis
+„(DEV build)” i flaga wersji przedpremierowej we właściwościach pliku. Dopisek `dirty` oznacza, że w
+repozytorium były niezacommitowane zmiany. Katalogi `bin/` (FFmpeg) oraz `config/` (ustawienia) tworzone
+są obok pliku `.exe` przy pierwszym uruchomieniu.
 
 > Jeśli PowerShell blokuje uruchamianie skryptów, wykonaj jednorazowo:
 > `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`
+
+Każdy push do `main` i każdy pull request buduje taki sam plik dev w GitHub Actions
+(workflow **CI build (dev)**, artefakt dostępny przez 14 dni).
+
+**Wydanie (tylko GitHub Actions):**
+
+1. Podnieś `APP_VERSION` w `loki/__init__.py`, zacommituj i wypchnij na `main`.
+2. Przygotuj changelog w pliku (np. `notes.md`) i sprawdź jego składnię:
+   `python .github/scripts/release_notes.py v1.2.3 --file notes.md`
+3. Utwórz **adnotowany** tag z tą treścią i wypchnij go:
+   `git tag -a v1.2.3 -F notes.md` → `git push origin v1.2.3`
+4. Workflow **Release** sprawdza, że tag zgadza się z `APP_VERSION` i leży na `main`, waliduje changelog,
+   buduje `Loki-v1.2.3.exe`, dołącza sumę SHA-256 i podpisaną atestację pochodzenia, po czym tworzy
+   **szkic** wydania z treścią tagu. Po sprawdzeniu pliku kliknij *Publish release*.
+
+Układ changelogu w tagu (sekcje są opcjonalne, ale zachowują tę kolejność, a obie wersje językowe mają
+te same sekcje; punkty zaczynają się od `* `):
+
+```markdown
+# [v1.2.3]
+
+## Polski
+
+### Zmiany krytyczne
+* …
+### Nowości
+* …
+### Poprawki
+* …
+
+---
+
+## English
+
+### Critical changes
+* …
+### New features
+* …
+### Fixes
+* …
+```
+
+Autentyczność pobranego pliku: `gh attestation verify Loki-v1.2.3.exe -R MowMiMazur/Loki-YouTube-Downloader`.
 
 ### Zastrzeżenie
 
@@ -256,8 +309,13 @@ Some videos (18+, members-only, sign-in-gated) require your YouTube session. Lok
 Loki-YouTube-Downloader/
 ├── main.py               # Entry point
 ├── requirements.txt
+├── requirements-build.txt # Pinned build tools (PyInstaller)
 ├── Loki.spec             # PyInstaller configuration
-├── build.ps1             # One-command Windows build script
+├── build.ps1             # Local development build (one command)
+├── .github/
+│   ├── workflows/        # CI (dev build) and Release (release build from a tag)
+│   ├── scripts/          # release_notes.py — validates the changelog in a tag
+│   └── dependabot.yml    # Updates for actions and build tools
 ├── assets/               # Logo & icons
 ├── fonts/                # Noto Sans
 ├── loki/                 # Backend (logic)
@@ -287,17 +345,40 @@ Loki-YouTube-Downloader/
 
 ### Building an executable
 
+**Development build (local):**
+
 ```powershell
-.\build.ps1
+.uild.ps1
 ```
 
-Asks for a version, stamps it across the project, installs missing dependencies + PyInstaller, compiles
-a single-file Windows executable (bundling `web/`, `assets/` and `fonts/`), writes it to
-`exec/Loki-v{version}.exe` and cleans up after itself. The `bin/` (FFmpeg) and `config/` (settings)
-folders are created next to the `.exe` on first run.
+Reads the version from `loki/__init__.py` (and leaves the file alone), installs missing dependencies +
+PyInstaller, compiles a single-file Windows executable (bundling `web/`, `assets/` and `fonts/`), writes it
+to `exec/Loki-v{version}-dev-{commit}.exe` and cleans up after itself. A dev build is clearly marked: a
+`v{version}-dev+{commit}` badge in the app, `[DEV]` in the window title, and a "(DEV build)" description
+plus the pre-release flag in the file properties. A `dirty` suffix means the repository had uncommitted
+changes. The `bin/` (FFmpeg) and `config/` (settings) folders are created next to the `.exe` on first run.
 
 > If PowerShell blocks script execution, run once:
 > `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`
+
+Every push to `main` and every pull request builds the same dev executable on GitHub Actions
+(**CI build (dev)** workflow, artifact kept for 14 days).
+
+**Release (GitHub Actions only):**
+
+1. Bump `APP_VERSION` in `loki/__init__.py`, commit and push to `main`.
+2. Write the changelog to a file (e.g. `notes.md`) and check its syntax:
+   `python .github/scripts/release_notes.py v1.2.3 --file notes.md`
+3. Create an **annotated** tag with it and push the tag:
+   `git tag -a v1.2.3 -F notes.md` → `git push origin v1.2.3`
+4. The **Release** workflow checks that the tag matches `APP_VERSION` and sits on `main`, validates the
+   changelog, builds `Loki-v1.2.3.exe`, adds a SHA-256 checksum and a signed provenance attestation, then
+   creates a **draft** release with the tag's text. Check the file and press *Publish release*.
+
+The changelog layout is shown in the Polish section above (sections are optional but keep that order,
+both languages carry the same sections, bullets start with `* `).
+
+Verify a download: `gh attestation verify Loki-v1.2.3.exe -R MowMiMazur/Loki-YouTube-Downloader`.
 
 ### Disclaimer
 

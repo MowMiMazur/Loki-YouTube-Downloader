@@ -1,14 +1,22 @@
 <#
     Loki — build script.
-    Prompts for a version, stamps it everywhere, installs missing deps,
-    builds a single Loki.exe with PyInstaller, moves it to exec/, and
-    cleans up all PyInstaller artifacts.
 
-    Run:  powershell -ExecutionPolicy Bypass -File build.ps1
-          powershell -ExecutionPolicy Bypass -File build.ps1 -Version 1.0.3
-          powershell -ExecutionPolicy Bypass -File build.ps1 -StableEngine
+    Run locally, it builds a DEVELOPMENT executable:
+        powershell -ExecutionPolicy Bypass -File build.ps1
+        powershell -ExecutionPolicy Bypass -File build.ps1 -StableEngine
 
-    -Version       skips the prompt (x.y.z).
+    The version is read from loki/__init__.py (APP_VERSION) and never changed
+    here. A dev build is marked everywhere it shows:
+      - file name        exec/Loki-v<version>-dev-<commit>[-dirty].exe
+      - in the app       "v<version>-dev+<commit>" badge, "[DEV]" in the title bar
+      - file properties  "(DEV build)" description, pre-release flag, commit
+    "dirty" means the working tree had uncommitted changes to tracked files.
+
+    Release executables are built only by GitHub Actions
+    (.github/workflows/release.yml), which runs this script with -Release.
+
+    -Release       release build (plain version, no dev marks). Refused outside
+                   GitHub Actions and on a dirty tree.
     -StableEngine  bundles the latest stable yt-dlp instead of the nightly.
                    Default is the nightly: the 2026.07.04 stable defaults to the
                    android_vr player client, which YouTube gated on 2026-08-02,
@@ -17,130 +25,206 @@
 #>
 
 param(
-    [string]$Version,
+    [switch]$Release,
     [switch]$StableEngine
 )
 
 $ErrorActionPreference = "Stop"
 Set-Location -Path $PSScriptRoot
 
+$utf8 = [Text.UTF8Encoding]::new($false)
+
 function Write-Step($msg) { Write-Host "`n== $msg ==" -ForegroundColor Cyan }
 
-Write-Host "Loki build" -ForegroundColor Green
-
-# --- current version from loki/__init__.py ---
-$initPath = "loki\__init__.py"
-$initFull = Join-Path $PSScriptRoot $initPath
-$initText = [IO.File]::ReadAllText($initFull, [Text.UTF8Encoding]::new($false))
-$current  = "0.0.0"
-if ($initText -match 'APP_VERSION\s*=\s*"([^"]+)"') { $current = $Matches[1] }
-
-# --- version: parameter, or prompt (x.y.z) ---
-if ($Version) {
-    if ($Version -notmatch '^\d+\.\d+\.\d+$') { Write-Error "Invalid -Version. Use x.y.z (e.g. 1.0.0)." }
-} else {
-    do {
-        $answer = Read-Host "Enter version (x.y.z) [default: $current]"
-        if ([string]::IsNullOrWhiteSpace($answer)) { $Version = $current } else { $Version = $answer.Trim() }
-        $valid = $Version -match '^\d+\.\d+\.\d+$'
-        if (-not $valid) { Write-Host "Invalid format. Use x.y.z (e.g. 1.0.0)." -ForegroundColor Yellow }
-    } until ($valid)
+# git writes to stderr on "not a repository"; under Windows PowerShell 5.1 with
+# ErrorActionPreference=Stop that would abort the script, so isolate it.
+function Invoke-Git {
+    param([Parameter(ValueFromRemainingArguments)][string[]]$GitArgs)
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { return $null }
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $out = & git @GitArgs 2>$null
+        if ($LASTEXITCODE -ne 0) { return $null }
+        return $out
+    } catch {
+        return $null
+    } finally {
+        $ErrorActionPreference = $prev
+    }
 }
 
-Write-Host "Building v$Version" -ForegroundColor Green
+# Values for later workflow steps (no-op outside GitHub Actions).
+function Set-ActionOutput($name, $value) {
+    if ($env:GITHUB_OUTPUT) {
+        [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "$name=$value`n", $utf8)
+    }
+}
+
+# --- channel ---
+$channel = if ($Release) { "release" } else { "dev" }
+if ($Release -and $env:GITHUB_ACTIONS -ne "true") {
+    Write-Error ("Release builds are made by GitHub Actions only: push the tag v<version> " +
+                 "(see README). Run build.ps1 without -Release for a dev build.")
+}
+
+# --- version from loki/__init__.py ---
+$initText = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "loki\__init__.py"), $utf8)
+if ($initText -notmatch '(?m)^APP_VERSION\s*=\s*"(\d+\.\d+\.\d+)"') {
+    Write-Error "APP_VERSION in loki/__init__.py is missing or not x.y.z."
+}
+$Version = $Matches[1]
+
+# --- commit / dirty state ---
+$commit = Invoke-Git rev-parse --short=7 HEAD
+if (-not $commit) { $commit = "nogit" }
+$dirty = $false
+if ($commit -ne "nogit") {
+    $status = Invoke-Git status --porcelain --untracked-files=no
+    if ($status) { $dirty = $true }
+}
+if ($Release -and ($dirty -or $commit -eq "nogit")) {
+    Write-Error "A release build needs a clean git checkout (commit=$commit, dirty=$dirty)."
+}
+
+if ($Release) {
+    $buildId        = $commit
+    $displayVersion = $Version
+    $exeName        = "Loki-v$Version.exe"
+} else {
+    $buildId        = if ($dirty) { "$commit.dirty" } else { $commit }
+    $displayVersion = "$Version-dev+$buildId"
+    $exeName        = "Loki-v$Version-dev-$($buildId.Replace('.', '-')).exe"
+}
+
+$color = if ($Release) { "Green" } else { "Yellow" }
+Write-Host "Loki build - $channel v$displayVersion" -ForegroundColor $color
+if ($dirty) { Write-Host "Working tree has uncommitted changes (marked as .dirty)." -ForegroundColor Yellow }
 
 # --- python check ---
 if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
     Write-Error "Python not found on PATH."
 }
 
-# --- stamp version into loki/__init__.py ---
-Write-Step "Stamping version"
-$newInit = [regex]::Replace($initText, 'APP_VERSION\s*=\s*"[^"]+"', "APP_VERSION = `"$Version`"")
-[IO.File]::WriteAllText($initFull, $newInit, [Text.UTF8Encoding]::new($false))
+$buildInfo   = Join-Path $PSScriptRoot "loki\_build_info.py"
+$versionFile = Join-Path $PSScriptRoot "version_info.txt"
+$keepDist    = $false
 
-# --- dependencies ---
-Write-Step "Installing dependencies"
-python -m pip install --disable-pip-version-check -r requirements.txt
-if ($LASTEXITCODE -ne 0) { Write-Error "pip install (requirements) failed." }
+try {
+    # --- dependencies ---
+    Write-Step "Installing dependencies"
+    python -m pip install --disable-pip-version-check -r requirements.txt
+    if ($LASTEXITCODE -ne 0) { Write-Error "pip install (requirements) failed." }
 
-# The download engine decides whether YouTube serves anything at all, so it is
-# pinned to the newest build available rather than to whatever requirements.txt
-# resolved (see -StableEngine in the header).
-if ($StableEngine) {
-    Write-Host "Engine: latest stable yt-dlp" -ForegroundColor Yellow
-    python -m pip install --disable-pip-version-check --upgrade yt-dlp
-} else {
-    Write-Host "Engine: yt-dlp nightly" -ForegroundColor Yellow
-    python -m pip install --disable-pip-version-check --pre --upgrade yt-dlp
-}
-if ($LASTEXITCODE -ne 0) { Write-Error "pip install (yt-dlp) failed." }
-$engine = python -c "import yt_dlp; print(yt_dlp.version.__version__)"
-Write-Host "Bundling yt-dlp $engine" -ForegroundColor Green
-python -m pip install --disable-pip-version-check pyinstaller
-if ($LASTEXITCODE -ne 0) { Write-Error "pip install (pyinstaller) failed." }
+    # The download engine decides whether YouTube serves anything at all, so it
+    # is pinned to the newest build available rather than to whatever
+    # requirements.txt resolved (see -StableEngine in the header).
+    if ($StableEngine) {
+        Write-Host "Engine: latest stable yt-dlp" -ForegroundColor Yellow
+        python -m pip install --disable-pip-version-check --upgrade yt-dlp
+    } else {
+        Write-Host "Engine: yt-dlp nightly" -ForegroundColor Yellow
+        python -m pip install --disable-pip-version-check --pre --upgrade yt-dlp
+    }
+    if ($LASTEXITCODE -ne 0) { Write-Error "pip install (yt-dlp) failed." }
+    $engine = python -c "import yt_dlp; print(yt_dlp.version.__version__)"
+    Write-Host "Bundling yt-dlp $engine" -ForegroundColor Green
 
-# --- Windows version resource ---
-Write-Step "Writing version resource"
-$p  = $Version.Split('.')
-$vv = "$($p[0]), $($p[1]), $($p[2]), 0"
-$versionInfo = @"
+    python -m pip install --disable-pip-version-check -r requirements-build.txt
+    if ($LASTEXITCODE -ne 0) { Write-Error "pip install (build tools) failed." }
+
+    # --- build stamp read by loki/__init__.py (removed again in finally) ---
+    Write-Step "Stamping build ($channel, $buildId)"
+    $stamp = @"
+# Generated by build.ps1 for the duration of a build - do not edit or commit.
+APP_CHANNEL = "$channel"
+APP_BUILD = "$buildId"
+"@
+    [IO.File]::WriteAllText($buildInfo, $stamp + "`n", $utf8)
+
+    # --- Windows version resource ---
+    $p  = $Version.Split('.')
+    $vv = "$($p[0]), $($p[1]), $($p[2]), 0"
+    if ($Release) {
+        $flags       = "0x0"
+        $description = "Loki - YouTube Downloader"
+        $comments    = "Release build from commit $commit"
+    } else {
+        $flags       = "0x2"   # VS_FF_PRERELEASE
+        $description = "Loki - YouTube Downloader (DEV build)"
+        $comments    = "Development build from commit $buildId - not an official release"
+    }
+    $versionInfo = @"
 VSVersionInfo(
   ffi=FixedFileInfo(
     filevers=($vv),
     prodvers=($vv),
-    mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)
+    mask=0x3f, flags=$flags, OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)
   ),
   kids=[
     StringFileInfo([
       StringTable('040904B0', [
         StringStruct('CompanyName', 'MAZNET Mateusz Mazur'),
-        StringStruct('FileDescription', 'Loki - YouTube Downloader'),
-        StringStruct('FileVersion', '$Version'),
+        StringStruct('FileDescription', '$description'),
+        StringStruct('FileVersion', '$displayVersion'),
         StringStruct('InternalName', 'Loki'),
         StringStruct('LegalCopyright', '(c) 2026 Mateusz Mazur'),
         StringStruct('OriginalFilename', 'Loki.exe'),
         StringStruct('ProductName', 'Loki'),
-        StringStruct('ProductVersion', '$Version')
+        StringStruct('ProductVersion', '$displayVersion'),
+        StringStruct('Comments', '$comments')
       ])
     ]),
     VarFileInfo([VarStruct('Translation', [1033, 1200])])
   ]
 )
 "@
-[IO.File]::WriteAllText((Join-Path $PSScriptRoot "version_info.txt"), $versionInfo, [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($versionFile, $versionInfo, $utf8)
 
-# --- build ---
-Write-Step "Running PyInstaller"
-Remove-Item -Recurse -Force -ErrorAction SilentlyContinue build, dist
-python -m PyInstaller --noconfirm --clean Loki.spec
-if ($LASTEXITCODE -ne 0) { Write-Error "PyInstaller build failed." }
+    # --- build ---
+    Write-Step "Running PyInstaller"
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue build, dist
+    python -m PyInstaller --noconfirm --clean Loki.spec
+    if ($LASTEXITCODE -ne 0) { Write-Error "PyInstaller build failed." }
 
-$exe = "dist\Loki.exe"
-if (-not (Test-Path $exe)) { Write-Error "Build output not found: $exe" }
+    $exe = "dist\Loki.exe"
+    if (-not (Test-Path $exe)) { Write-Error "Build output not found: $exe" }
 
-# --- move exe to exec/ ---
-Write-Step "Moving executable"
-$execDir = Join-Path $PSScriptRoot "exec"
-New-Item -ItemType Directory -Force -Path $execDir | Out-Null
-$target = Join-Path $execDir "Loki-v$Version.exe"
-# Move-Item -Force still refuses an existing target here, so clear it first
-# (rebuilding the same version number must not fail). A running instance holds
-# a lock on its own .exe — say so plainly instead of failing on Remove-Item.
-if (Test-Path $target) {
-    $running = Get-Process -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -eq $target }
-    if ($running) {
-        Write-Error "Loki v$Version is running (PID $($running.Id -join ', ')). Close it and run the build again; the new build is waiting in dist\Loki.exe."
+    # --- move exe to exec/ ---
+    Write-Step "Moving executable"
+    $execDir = Join-Path $PSScriptRoot "exec"
+    New-Item -ItemType Directory -Force -Path $execDir | Out-Null
+    $target = Join-Path $execDir $exeName
+    # Move-Item -Force still refuses an existing target here, so clear it first
+    # (rebuilding the same commit must not fail). A running instance holds a
+    # lock on its own .exe — say so plainly instead of failing on Remove-Item.
+    if (Test-Path $target) {
+        $running = Get-Process -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -eq $target }
+        if ($running) {
+            $keepDist = $true
+            Write-Error "$exeName is running (PID $($running.Id -join ', ')). Close it and run the build again; the new build is waiting in dist\Loki.exe."
+        }
+        Remove-Item -Path $target -Force
     }
-    Remove-Item -Path $target -Force
+    Move-Item -Path $exe -Destination $target -Force
+
+    Set-ActionOutput "exe" $target
+    Set-ActionOutput "name" $exeName
+    Set-ActionOutput "version" $displayVersion
+    Set-ActionOutput "engine" $engine
+    if ($env:GITHUB_STEP_SUMMARY) {
+        $summary = "### Loki $channel build`n`n| | |`n|---|---|`n| File | ``$exeName`` |`n| Version | ``$displayVersion`` |`n| yt-dlp | ``$engine`` |`n| Commit | ``$commit`` |`n"
+        [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $summary, $utf8)
+    }
+} finally {
+    # --- cleanup: build stamp + PyInstaller junk, even when the build failed ---
+    Write-Step "Cleaning up"
+    Remove-Item -Force -ErrorAction SilentlyContinue $buildInfo, $versionFile
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue build
+    if (-not $keepDist) { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue dist }
+    Get-ChildItem -Path $PSScriptRoot -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 }
-Move-Item -Path $exe -Destination $target -Force
 
-# --- cleanup PyInstaller junk ---
-Write-Step "Cleaning up"
-Remove-Item -Recurse -Force -ErrorAction SilentlyContinue build, dist, "version_info.txt"
-Get-ChildItem -Path $PSScriptRoot -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
-    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-
-Write-Host "`nDone -> $target" -ForegroundColor Green
+Write-Host "`nDone -> $target" -ForegroundColor $color
