@@ -3,7 +3,7 @@
 
     Run locally, it builds a DEVELOPMENT executable:
         powershell -ExecutionPolicy Bypass -File build.ps1
-        powershell -ExecutionPolicy Bypass -File build.ps1 -StableEngine
+        powershell -ExecutionPolicy Bypass -File build.ps1 -NightlyEngine
 
     The version is read from loki/__init__.py (APP_VERSION) and never changed
     here. A dev build is marked everywhere it shows:
@@ -17,16 +17,14 @@
 
     -Release       release build (plain version, no dev marks). Refused outside
                    GitHub Actions and on a dirty tree.
-    -StableEngine  bundles the latest stable yt-dlp instead of the nightly.
-                   Default is the nightly: the 2026.07.04 stable defaults to the
-                   android_vr player client, which YouTube gated on 2026-08-02,
-                   so every DASH stream fails with HTTP 403. Drop this once a
-                   stable release includes the 2026-08-18 client changes.
+    -NightlyEngine bundles the yt-dlp nightly instead of the latest stable.
+                   For testing a YouTube-side breakage that only the nightly
+                   fixes yet (as in August 2026); releases use the stable.
 #>
 
 param(
     [switch]$Release,
-    [switch]$StableEngine
+    [switch]$NightlyEngine
 )
 
 $ErrorActionPreference = "Stop"
@@ -117,14 +115,17 @@ try {
     if ($LASTEXITCODE -ne 0) { Write-Error "pip install (requirements) failed." }
 
     # The download engine decides whether YouTube serves anything at all, so it
-    # is pinned to the newest build available rather than to whatever
-    # requirements.txt resolved (see -StableEngine in the header).
-    if ($StableEngine) {
-        Write-Host "Engine: latest stable yt-dlp" -ForegroundColor Yellow
-        python -m pip install --disable-pip-version-check --upgrade yt-dlp
-    } else {
+    # is upgraded to the newest stable rather than whatever requirements.txt
+    # resolved (or to the nightly with -NightlyEngine, see the header).
+    if ($NightlyEngine) {
+        if ($Release) { Write-Error "-NightlyEngine is for dev builds; releases bundle the stable yt-dlp." }
         Write-Host "Engine: yt-dlp nightly" -ForegroundColor Yellow
         python -m pip install --disable-pip-version-check --pre --upgrade yt-dlp
+    } else {
+        Write-Host "Engine: latest stable yt-dlp" -ForegroundColor Yellow
+        # --force-reinstall: an installed nightly has a higher version number,
+        # so a plain --upgrade would keep it instead of going back to stable.
+        python -m pip install --disable-pip-version-check --upgrade --force-reinstall --no-deps yt-dlp
     }
     if ($LASTEXITCODE -ne 0) { Write-Error "pip install (yt-dlp) failed." }
     $engine = python -c "import yt_dlp; print(yt_dlp.version.__version__)"
