@@ -4,3 +4,5 @@ pywebview>=6.2.1
 # August 2026 change (earlier stables fail with HTTP 403).
 yt-dlp>=2026.11.23
 pillow
+# Ed25519 signature checks of app updates (loki/updater).
+PyNaCl>=1.5

@@ -27,8 +27,9 @@ const state = {
   ffmpegModalOpen: false,
   ffmpegAvailable: null,   // null = not checked yet
   engine: null,            // { version, frozen, update }
-  update: null,            // app update info from the maznet.pl API
+  update: null,            // app update status from loki/updater (phase, latest, ...)
   updatePending: false,    // show the update modal once FFmpeg is out of the way
+  updatePrompted: {},      // "<phase>:<version>" already shown this session
 };
 
 /* ---------- Bridge: Python → JS events ---------- */
@@ -76,6 +77,7 @@ document.addEventListener("DOMContentLoaded", () => {
   resetQuality();
   whenReady(loadAppVersion);
   whenReady(loadSettings);
+  whenReady(confirmAppUpdate);   // after loadSettings: its dialog needs the language
   whenReady(checkFfmpeg);
   whenReady(loadEngineInfo);
   whenReady(refreshCookiesStatus);
@@ -98,6 +100,8 @@ function applyLanguage(code) {
   renderFfmpegStatus();
   renderEngineStatus();
   renderUpdateBadge();
+  renderUpdateSetting();
+  if (!$("#update-modal").hidden) renderUpdateModal();
   refreshCookiesStatus();
 }
 
@@ -259,6 +263,7 @@ function leaveDownloadingUI() {
   $("#btn-cancel").hidden = true;
   $("#btn-check").disabled = false;
   $("#progress-bar").classList.remove("is-indeterminate");
+  if (!$("#update-modal").hidden) renderUpdateModal();   // "Restart now" was blocked
 }
 
 function togglePause() {
@@ -380,8 +385,10 @@ function bindSetting(sel, key, apply) {
   });
 }
 
+let settingsLoaded = Promise.resolve();
+
 function loadSettings() {
-  api().get_settings().then((s) => {
+  settingsLoaded = api().get_settings().then((s) => {
     applyLanguage(s.language || "en");
     $("#set-language").value = s.language || "en";
     $("#set-path").value = s.download_path || "";
@@ -423,7 +430,9 @@ function checkFfmpeg() {
     appendLog("[Loki] FFmpeg check failed: " + e);
     openFfmpegModal();
   }).finally(() => {
-    api().check_app_update();     // background — always after the FFmpeg check
+    // Background — always after the FFmpeg check. A staged update and later
+    // results arrive as "app-update" events.
+    api().check_app_update().then(onAppUpdate);
   });
 }
 
@@ -518,55 +527,213 @@ function setFfmpegStatus(text, cls) {
   el.className = "muted small " + (cls || "");
 }
 
-/* ---------- App update (info only, no auto-update) ---------- */
+/* ---------- App update (signed releases, self-install) ----------
+   Phases from loki/updater: idle, checking, up_to_date, available, downloading,
+   verifying, ready, restarting, handover, rejected, error. */
+const UPD_BUSY = ["checking", "downloading", "verifying", "restarting", "handover"];
+
 function wireUpdateModal() {
   $("#update-badge").addEventListener("click", openUpdateModal);
   $("#update-later").addEventListener("click", closeUpdateModal);
-  $("#update-get").addEventListener("click", () => {
-    const page = state.update && state.update.page;
-    if (page) whenReady(() => api().open_url(page));
-    closeUpdateModal();
+  $("#update-get").addEventListener("click", onUpdatePrimary);
+  $("#btn-app-update").addEventListener("click", () => whenReady(() => {
+    $("#btn-app-update").disabled = true;
+    api().app_update_check();
+  }));
+  renderUpdateSetting();
+}
+
+function confirmAppUpdate() {
+  // Confirm right away (the previous version is waiting for it); show the
+  // dialog once the UI language is known.
+  Promise.all([api().app_update_confirm(), settingsLoaded.catch(() => {})]).then(([r]) => {
+    if (r && r.updated) {
+      showDialog({ kind: "success", title: t("upd_done_title"), text: t("upd_done_text", { v: r.updated }) });
+      appendLog(`[Loki] ${t("upd_done_text", { v: r.updated })}`);
+    }
   });
 }
 
 function onAppUpdate(d) {
-  if (!d || !d.ok || !d.available) return;
+  if (!d || !d.phase) return;
   state.update = d;
   renderUpdateBadge();
-  appendLog(`[Loki] ${t("upd_status", { v: d.latest })}`);
-  // The FFmpeg dialog is a hard gate — queue behind it.
-  if (state.ffmpegModalOpen) state.updatePending = true;
+  renderUpdateSetting();
+
+  const modalOpen = !$("#update-modal").hidden;
+  if (modalOpen) renderUpdateModal();
+
+  if (d.phase === "error" && d.code === "start_failed") {
+    closeUpdateModal();
+    showDialog({ kind: "error", title: t("upd_title_failed"), text: t("upd_err_start_failed", { v: d.latest }) });
+    return;
+  }
+  if (d.phase === "error" && d.code === "rollback_failed") {
+    closeUpdateModal();
+    showDialog({
+      kind: "error", title: t("upd_title_failed"), text: t("upd_err_rollback_failed"),
+      actionLabel: t("upd_get"), onAction: () => api().open_url(d.page),
+    });
+    return;
+  }
+
+  // Pop the dialog once per version and phase; the badge stays for later.
+  if (modalOpen || !["available", "ready"].includes(d.phase)) return;
+  const key = d.phase + ":" + d.latest;
+  if (state.updatePrompted[key] && !d.manual) return;
+  state.updatePrompted[key] = true;
+  if (d.phase === "available") appendLog(`[Loki] ${t("upd_status", { v: d.latest })}`);
+  if (state.ffmpegModalOpen) state.updatePending = true;   // FFmpeg dialog is a hard gate
   else openUpdateModal();
 }
 
 function renderUpdateBadge() {
   const badge = $("#update-badge");
   const u = state.update;
-  if (!u || !u.available) { badge.hidden = true; return; }
-  badge.textContent = t("upd_badge", { v: u.latest });
+  const shown = u && u.latest && ["available", "downloading", "verifying", "ready", "restarting"].includes(u.phase);
+  if (!shown) { badge.hidden = true; return; }
+  if (u.phase === "ready") badge.textContent = t("upd_badge_ready", { v: u.latest });
+  else if (u.phase === "downloading") badge.textContent = t("upd_badge_downloading", { v: u.latest, pct: u.progress || 0 });
+  else badge.textContent = t("upd_badge", { v: u.latest });
   badge.title = t("upd_badge_hint");
   badge.hidden = false;
 }
 
+function renderUpdateSetting() {
+  const el = $("#appupd-status");
+  const btn = $("#btn-app-update");
+  if (!el) return;
+  const u = state.update || { phase: "idle" };
+  const v = u.latest, cur = u.current || "—";
+  const min = Math.max(1, Math.ceil((u.seconds || 0) / 60));
+  const text = {
+    idle: () => t("appupd_idle", { cur }),
+    checking: () => t("appupd_checking"),
+    up_to_date: () => t("appupd_up_to_date", { cur }),
+    available: () => t("appupd_available", { v }),
+    downloading: () => t("appupd_downloading", { v, pct: u.progress || 0 }),
+    verifying: () => t("appupd_verifying", { v }),
+    ready: () => t("appupd_ready", { v }),
+    restarting: () => t("appupd_restarting", { v }),
+    handover: () => t("appupd_restarting", { v }),
+    rejected: () => t("appupd_rejected", { v }),
+    error: () => t("upd_err_" + (u.code || "internal"), { v, min }),
+  }[u.phase];
+  el.textContent = text ? text() : t("appupd_idle", { cur });
+  el.className = "muted small" + (u.phase === "error" || u.phase === "rejected" ? " missing" : u.phase === "up_to_date" ? " ok" : "");
+  btn.disabled = UPD_BUSY.includes(u.phase);
+}
+
 function openUpdateModal() {
+  if (!state.update || !state.update.latest) return;
+  playNotify();
+  renderUpdateModal();
+  $("#update-modal").hidden = false;
+  if (!state.downloading && state.update.phase === "available") {
+    setStatus(t("upd_status", { v: state.update.latest }));
+  }
+}
+
+function renderUpdateModal() {
   const u = state.update;
   if (!u) return;
-  playNotify();
-  $("#update-title").textContent = t("upd_title");
-  $("#update-text").textContent = t("upd_text", { name: u.name || "Loki" });
+  const v = u.latest;
   $("#update-current").textContent = "v" + u.current;
-  $("#update-latest").textContent = "v" + u.latest;
+  $("#update-latest").textContent = "v" + (v || "—");
 
   const meta = $("#update-meta");
   const date = formatReleaseDate(u.released_at);
   meta.textContent = date ? t("upd_released", { date }) : "";
   meta.hidden = !date;
 
-  $("#update-link").textContent = u.page || "";
-  $("#update-get").textContent = t("upd_get");
-  $("#update-later").textContent = t("upd_later");
-  $("#update-modal").hidden = false;
-  if (!state.downloading) setStatus(t("upd_status", { v: u.latest }));
+  const title = $("#update-title"), text = $("#update-text");
+  const primary = $("#update-get"), secondary = $("#update-later");
+  const progress = $("#update-progress"), bar = $("#update-bar");
+  primary.hidden = false; primary.disabled = false;
+  secondary.hidden = false; secondary.disabled = false;
+  progress.hidden = true;
+  bar.classList.remove("is-indeterminate");
+  $("#update-link").textContent = "";
+  const failed = u.phase === "error" || u.phase === "rejected";
+  $("#update-modal .modal-update").classList.toggle("is-error", failed);
+  $("#update-modal .update-glyph").textContent = failed ? "✕" : "ᛉ";
+
+  switch (u.phase) {
+    case "downloading":
+      title.textContent = t("upd_title_downloading");
+      text.textContent = t("upd_text_downloading");
+      progress.hidden = false;
+      bar.style.width = (u.progress || 0) + "%";
+      $("#update-progress-text").textContent = t("upd_progress", { pct: u.progress || 0 });
+      primary.hidden = true;
+      secondary.textContent = t("upd_hide");
+      break;
+    case "verifying":
+    case "restarting":
+    case "handover":
+      title.textContent = t(u.phase === "verifying" ? "upd_title_verifying" : "upd_title_restarting");
+      text.textContent = u.phase === "verifying" ? t("upd_text_verifying") : t("upd_text_restarting", { v });
+      progress.hidden = false;
+      bar.classList.add("is-indeterminate");
+      $("#update-progress-text").textContent =
+        t(u.phase === "verifying" ? "upd_verifying_progress" : "upd_installing_progress");
+      primary.hidden = true;
+      secondary.hidden = u.phase !== "verifying";
+      secondary.textContent = t("upd_hide");
+      break;
+    case "ready":
+      title.textContent = t("upd_title_ready");
+      text.textContent = state.downloading ? t("upd_busy_download") : t("upd_text_ready", { v });
+      primary.textContent = t("upd_restart");
+      primary.disabled = state.downloading;
+      secondary.textContent = t("upd_on_close");
+      break;
+    case "error":
+    case "rejected":
+      title.textContent = t("upd_title_failed");
+      text.textContent = u.phase === "rejected"
+        ? t("appupd_rejected", { v })
+        : t("upd_err_" + (u.code || "internal"), { v, min: Math.max(1, Math.ceil((u.seconds || 0) / 60)) });
+      primary.textContent = t("upd_get");
+      secondary.textContent = t("upd_close");
+      $("#update-link").textContent = u.page || "";
+      break;
+    default:   // available
+      title.textContent = t("upd_title");
+      text.textContent = updateAvailableText(u);
+      if (u.can_install) {
+        primary.textContent = t("upd_install");
+      } else {
+        primary.textContent = t("upd_get");
+        $("#update-link").textContent = u.page || "";
+      }
+      secondary.textContent = t("upd_later");
+  }
+  // No buttons (installing): drop the empty row instead of leaving a gap.
+  $("#update-modal .modal-actions").hidden = primary.hidden && secondary.hidden;
+}
+
+function updateAvailableText(u) {
+  if (u.can_install) return t("upd_text_install");
+  if (u.reason === "source_run") return t("upd_text_source");
+  if (u.reason === "folder_read_only") return t("upd_text_readonly");
+  return t("upd_text_os");
+}
+
+function onUpdatePrimary() {
+  const u = state.update;
+  if (!u) return;
+  if (u.phase === "ready") {
+    if (state.downloading) return;
+    whenReady(() => api().app_update_restart());
+    return;   // the modal follows the "restarting" phase
+  }
+  if (u.phase === "available" && u.can_install) {
+    whenReady(() => api().app_update_install());
+    return;
+  }
+  if (u.page) whenReady(() => api().open_url(u.page));
+  closeUpdateModal();
 }
 
 function closeUpdateModal() { $("#update-modal").hidden = true; }

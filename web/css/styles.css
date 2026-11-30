@@ -458,6 +458,8 @@ select.select { display: none; }
 }
 .engine-row .opt-label { margin-bottom: 5px; }
 #engine-status.ok { color: var(--success); }
+#appupd-status.ok { color: var(--success); }
+#appupd-status.missing { color: var(--gold); }
 #engine-status.busy { color: var(--frost); }
 #engine-status.err { color: var(--danger); }
 
@@ -578,6 +580,14 @@ select.select { display: none; }
 .ver-chip.is-new b { color: var(--gold); }
 .ver-arrow { align-self: center; color: var(--frost); font-size: 15px; }
 .update-meta { font-size: 12px; color: var(--faint); margin-bottom: 18px; }
+.modal-update.is-error { border-top-color: var(--danger); }
+.modal-update.is-error .update-glyph {
+  border-color: var(--danger); color: var(--danger);
+  box-shadow: none; text-shadow: none;
+}
+.modal-update .modal-actions[hidden] { display: none; }
+.modal-update .modal-actions[hidden] ~ .update-link:empty { display: none; }
+.update-meta[hidden] + .modal-progress { margin-top: 4px; }
 .update-link {
   margin-top: 14px; font-size: 11px; color: var(--faint);
   letter-spacing: 0.02em; overflow-wrap: anywhere;

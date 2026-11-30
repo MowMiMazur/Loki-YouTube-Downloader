@@ -1,12 +1,14 @@
 # Release pipeline: push an annotated tag vX.Y.Z whose message holds the
 # changelog (see README / .github/scripts/release_notes.py for the layout).
 #
-#   build    (read-only token) checks the tag, validates the notes, builds the
-#            release executable and its SHA-256 checksum.
+#   build    (read-only token) checks the tag, validates the notes, runs the
+#            tests, builds the release executable and its SHA-256 checksum.
 #   publish  (write token, "release" environment) signs build provenance and
 #            creates a DRAFT GitHub release with the tag's notes and the files.
 #
-# The draft is published by hand after a quick check of the executable.
+# The draft is published by hand after a quick check of the executable. Once
+# published, the maznet.pl update server picks the release up, signs its
+# manifest and installed copies update themselves (loki/updater).
 # The build job runs third-party code (pip packages, PyInstaller), so it gets
 # no write access and no OIDC token; only the small publish job does.
 
@@ -75,6 +77,14 @@ jobs:
           python .github/scripts/release_notes.py $env:TAG --out "$env:RUNNER_TEMP/release/release-notes.md"
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
+      - name: Run tests
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check -r requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python -m unittest discover -s tests -v
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
       - name: Build
         id: build
         shell: pwsh
@@ -124,7 +134,7 @@ jobs:
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/Loki-v*.exe
+          subject-path: dist/Loki-*-windows-x86_64.exe
 
       - name: Create draft release
         env:
@@ -134,7 +144,7 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          files=(Loki-v*.exe Loki-v*.exe.sha256)
+          files=(Loki-*-windows-x86_64.exe Loki-*-windows-x86_64.exe.sha256)
 
           if state=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
             if [ "$state" != "true" ]; then

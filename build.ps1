@@ -88,7 +88,9 @@ if ($Release -and ($dirty -or $commit -eq "nogit")) {
 if ($Release) {
     $buildId        = $commit
     $displayVersion = $Version
-    $exeName        = "Loki-v$Version.exe"
+    # <app>-<X.Y.Z>-<platform>.<ext>: the update server (maznet.pl) maps release
+    # files to platforms by this name.
+    $exeName        = "Loki-$Version-windows-x86_64.exe"
 } else {
     $buildId        = if ($dirty) { "$commit.dirty" } else { $commit }
     $displayVersion = "$Version-dev+$buildId"

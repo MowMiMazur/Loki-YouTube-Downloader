@@ -5,6 +5,10 @@ bin/*.exe
 config/settings.json
 config/cookies.dat
 config/update_cache.json
+config/update_state.json
+config/update_keys.json
+config/update.log*
+config/.tmp-*
 
 # Python
 __pycache__/

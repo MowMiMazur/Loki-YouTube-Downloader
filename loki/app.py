@@ -35,3 +35,7 @@ def run(debug: bool = False) -> None:
 
     # WinForms backend needs an .ico icon
     webview.start(debug=debug, icon=paths.resource("assets", "icon.ico"))
+
+    # Window closed: a downloaded and verified update replaces the exe now and
+    # starts next time.
+    api.updater.on_exit()

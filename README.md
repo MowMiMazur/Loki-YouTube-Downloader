@@ -46,6 +46,7 @@ automatycznie do katalogu `bin/`, gdy okaże się potrzebny.
 - **Pauza / wznowienie / anulowanie** w trakcie pobierania
 - **Automatyczna konfiguracja FFmpega** — jeśli go brakuje, aplikacja proponuje pobranie przy pierwszym uruchomieniu
 - **Treści z ograniczeniem wiekowym** obsługiwane przez ciasteczka, z **szyfrowanym** magazynem (Windows DPAPI) — konfigurujesz raz, bez ciągłego eksportowania na nowo
+- **Samodzielne aktualizacje** — raz dziennie sprawdza serwer wydań, pobiera nową wersję w tle, weryfikuje podpis Ed25519 i SHA-256, a po ponownym uruchomieniu (albo przy zamknięciu) podmienia się sama; wersja, która nie wstanie, jest automatycznie wycofywana
 - **Dwujęzyczność** — polski / angielski, przełączane na żywo w ustawieniach
 - **Podgląd filmu** (tytuł, kanał, długość, miniatura) oraz wbudowana konsola dziennika
 - **Motyw nordycki** — chłodna, ostra kolorystyka i autorska ikona oparta na wiązanej runie Lokiego
@@ -123,9 +124,10 @@ Loki-YouTube-Downloader/
 │   ├── ffmpeg.py         # Wykrywanie i pobieranie FFmpega
 │   ├── cookies.py        # Szyfrowany magazyn ciasteczek (DPAPI)
 │   ├── settings.py       # Trwałe ustawienia
-│   ├── updates.py        # Sprawdzanie nowej wersji (API maznet.pl)
+│   ├── updater/          # Samoaktualizacja (serwer wydań maznet.pl, podpisane wydania)
 │   ├── logger.py         # Logger yt-dlp
 │   └── paths.py          # Ścieżki (źródła / PyInstaller)
+├── tests/                # Testy (python -m unittest discover -s tests)
 ├── web/                  # Cały interfejs użytkownika
 │   ├── index.html        # Powłoka aplikacji (jedna strona)
 │   ├── css/
@@ -169,8 +171,10 @@ są obok pliku `.exe` przy pierwszym uruchomieniu.
    (`--cleanup=whitespace` jest konieczne — bez niego git usuwa linie zaczynające się od `#`,
    czyli wszystkie nagłówki changelogu)
 4. Workflow **Release** sprawdza, że tag zgadza się z `APP_VERSION` i leży na `main`, waliduje changelog,
-   buduje `Loki-v1.2.3.exe`, dołącza sumę SHA-256 i podpisaną atestację pochodzenia, po czym tworzy
-   **szkic** wydania z treścią tagu. Po sprawdzeniu pliku kliknij *Publish release*.
+   uruchamia testy, buduje `Loki-1.2.3-windows-x86_64.exe`, dołącza sumę SHA-256 i podpisaną atestację
+   pochodzenia, po czym tworzy **szkic** wydania z treścią tagu. Po sprawdzeniu pliku kliknij *Publish release*.
+5. Opublikowane wydanie przejmuje serwer dystrybucji `maznet.pl` (podpisuje manifest), a zainstalowane
+   kopie Lokiego aktualizują się same przy najbliższym sprawdzeniu.
 
 Układ changelogu w tagu (sekcje są opcjonalne, ale zachowują tę kolejność, a obie wersje językowe mają
 te same sekcje; punkty zaczynają się od `* `):
@@ -199,7 +203,16 @@ te same sekcje; punkty zaczynają się od `* `):
 * …
 ```
 
-Autentyczność pobranego pliku: `gh attestation verify Loki-v1.2.3.exe -R MowMiMazur/Loki-YouTube-Downloader`.
+Autentyczność pobranego pliku: `gh attestation verify Loki-1.2.3-windows-x86_64.exe -R MowMiMazur/Loki-YouTube-Downloader`.
+
+**Jak działa aktualizacja (`loki/updater/`):** program pyta `https://maznet.pl/api/v2` raz na dobę (i na
+żądanie w *Ustawieniach*), sprawdza podpis Ed25519 manifestu kluczem przypiętym w `loki/updater/config.py`
+(rotacja kluczy przez podpisane rekomendacje i odwołania), odrzuca starsze wersje, pobiera plik obok `.exe`,
+porównuje rozmiar i SHA-256 z podpisanym manifestem i uruchamia `Loki.exe --self-test`. Podmiana to dwie
+operacje zmiany nazwy w tym samym katalogu (`Loki.exe` → ukryty `Loki.old.exe`, nowy plik → `Loki.exe`).
+Jeśli nowa wersja nie zgłosi gotowości w 60 s albo nie wstanie przy kolejnych uruchomieniach, wraca poprzednia,
+a odrzucona wersja nie instaluje się ponownie automatycznie. Dziennik: `config/update.log`. Buildy deweloperskie
+pytają przed instalacją; uruchomienie ze źródeł tylko informuje o nowej wersji.
 
 ### Zastrzeżenie
 
@@ -251,6 +264,7 @@ runtime. FFmpeg is not a manual dependency — the app downloads it automaticall
 - **Pause / resume / cancel** while downloading
 - **Automatic FFmpeg setup** — if it's missing, the app offers to download it on first run
 - **Age-restricted / sign-in content** via cookies, with an **encrypted** cookie store (Windows DPAPI) — set up once, no need to keep re-exporting
+- **Self-updating** — checks the release server once a day, downloads a new version in the background, verifies its Ed25519 signature and SHA-256 and swaps itself in on restart (or on close); a version that fails to start is rolled back automatically
 - **Bilingual** — Polish / English, switchable live from Settings
 - **Video preview** (title, channel, length, thumbnail) and a built-in log console
 - **Norse theme** — a sharp, cold palette and a custom Loki bind-rune icon
@@ -325,9 +339,10 @@ Loki-YouTube-Downloader/
 │   ├── ffmpeg.py         # FFmpeg detection / download
 │   ├── cookies.py        # Encrypted cookie store (DPAPI)
 │   ├── settings.py       # Persistent settings
-│   ├── updates.py        # New-version check (maznet.pl API)
+│   ├── updater/          # Self-update (maznet.pl release server, signed releases)
 │   ├── logger.py         # yt-dlp logger
 │   └── paths.py          # Paths (source / PyInstaller)
+├── tests/                # Tests (python -m unittest discover -s tests)
 ├── web/                  # The entire user interface
 │   ├── index.html        # App shell (single page)
 │   ├── css/
@@ -370,13 +385,25 @@ changes. The `bin/` (FFmpeg) and `config/` (settings) folders are created next t
    (`--cleanup=whitespace` is required — without it git drops every line starting with `#`,
    i.e. all the changelog headings)
 4. The **Release** workflow checks that the tag matches `APP_VERSION` and sits on `main`, validates the
-   changelog, builds `Loki-v1.2.3.exe`, adds a SHA-256 checksum and a signed provenance attestation, then
-   creates a **draft** release with the tag's text. Check the file and press *Publish release*.
+   changelog, runs the tests, builds `Loki-1.2.3-windows-x86_64.exe`, adds a SHA-256 checksum and a signed
+   provenance attestation, then creates a **draft** release with the tag's text. Check the file and press
+   *Publish release*.
+5. The `maznet.pl` distribution server picks up the published release (and signs its manifest); installed
+   copies of Loki update themselves on their next check.
 
 The changelog layout is shown in the Polish section above (sections are optional but keep that order,
 both languages carry the same sections, bullets start with `* `).
 
-Verify a download: `gh attestation verify Loki-v1.2.3.exe -R MowMiMazur/Loki-YouTube-Downloader`.
+Verify a download: `gh attestation verify Loki-1.2.3-windows-x86_64.exe -R MowMiMazur/Loki-YouTube-Downloader`.
+
+**How updating works (`loki/updater/`):** the app asks `https://maznet.pl/api/v2` once a day (and on demand
+in *Settings*), checks the manifest's Ed25519 signature against the key pinned in `loki/updater/config.py`
+(key rotation through signed endorsements and revocations), refuses older versions, downloads the file next
+to the `.exe`, compares size and SHA-256 with the signed manifest and runs `Loki.exe --self-test`. The swap is
+two renames in the same folder (`Loki.exe` → hidden `Loki.old.exe`, new file → `Loki.exe`). If the new version
+doesn't report ready within 60 s, or keeps failing to start, the previous one comes back and the rejected
+version is not installed again automatically. Log: `config/update.log`. Dev builds ask before installing;
+running from source only reports a new version.
 
 ### Disclaimer
 

@@ -6,7 +6,7 @@ APP_AUTHOR = "MAZNET Mateusz Mazur"
 
 # Release version (x.y.z) — the single source of truth. A release is cut by
 # pushing the tag v<APP_VERSION>; the release workflow refuses any other tag.
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 
 # Build stamp. build.ps1 writes loki/_build_info.py for the duration of a build
 # (dev locally, release only on GitHub Actions). Running from source has no

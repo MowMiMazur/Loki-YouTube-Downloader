@@ -13,10 +13,11 @@ import webbrowser
 
 import webview
 
-from . import APP_DISPLAY_VERSION, APP_VERSION, cookies, ffmpeg, info, paths, updates
+from . import APP_DISPLAY_VERSION, cookies, ffmpeg, info, paths
 from .downloader import Callbacks, DownloadJob, DownloadRequest
 from .logger import strip_ansi
 from .settings import SettingsManager
+from .updater import Updater
 
 
 class Api:
@@ -24,6 +25,10 @@ class Api:
         self.settings = settings
         self._window: webview.Window | None = None
         self._job: DownloadJob | None = None
+        self.updater = Updater(
+            emit=lambda event, data: self._emit(event, **data),
+            quit_app=self.quit_app,
+        )
 
     def bind(self, window: "webview.Window") -> None:
         self._window = window
@@ -215,16 +220,38 @@ class Api:
         return True
 
     # ------------------------------------------------------------------ #
-    # App update (informational only — nothing is installed)
+    # App update (signed releases from maznet.pl, see loki/updater)
     # ------------------------------------------------------------------ #
-    def check_app_update(self) -> bool:
-        """Ask the maznet.pl API in a thread; the verdict arrives as an event."""
+    def app_update_confirm(self) -> dict:
+        """First call once the UI is up: confirms a freshly installed version."""
+        try:
+            return {"updated": self.updater.confirm_startup()}
+        except Exception:  # noqa: BLE001
+            return {"updated": None}
 
-        def worker():
-            self._emit("app-update", **updates.check(APP_VERSION))
+    def check_app_update(self) -> dict:
+        """After the FFmpeg check: staged update + daily schedule. Events: app-update."""
+        try:
+            return self.updater.start()
+        except Exception:  # noqa: BLE001
+            return {"phase": "idle"}
 
-        threading.Thread(target=worker, daemon=True).start()
-        return True
+    def app_update_status(self) -> dict:
+        return self.updater.status()
+
+    def app_update_check(self) -> bool:
+        """On user request."""
+        return self.updater.check_now()
+
+    def app_update_install(self) -> bool:
+        """Download the offered version (when it isn't fetched automatically)."""
+        return self.updater.install_now()
+
+    def app_update_restart(self) -> bool:
+        """Install the downloaded version and restart into it."""
+        if self._job and self._job.is_running:
+            return False
+        return self.updater.restart_now()
 
     def open_url(self, url: str) -> bool:
         """Open an http(s) link in the system browser."""

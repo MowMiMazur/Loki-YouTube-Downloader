@@ -219,6 +219,14 @@
         </div>
         <button id="btn-update-ytdlp" class="btn btn-ghost" hidden data-i18n="engine_update">Update</button>
       </div>
+
+      <div class="setting engine-row">
+        <div>
+          <label class="opt-label" data-i18n="appupd_label">Program updates</label>
+          <p id="appupd-status" class="muted small">—</p>
+        </div>
+        <button id="btn-app-update" class="btn btn-ghost" data-i18n="appupd_check">Check now</button>
+      </div>
     </section>
 
     <!-- ————— Tab: Console ————— -->
@@ -254,7 +262,7 @@
     </div>
   </div>
 
-  <!-- Modal: a newer version is available (info only, no auto-update) -->
+  <!-- Modal: app update (available / downloading / ready to install / failed) -->
   <div id="update-modal" class="modal-backdrop" hidden>
     <div class="modal modal-update">
       <div class="update-glyph" aria-hidden="true">ᛉ</div>
@@ -274,6 +282,11 @@
       </div>
 
       <p id="update-meta" class="update-meta"></p>
+
+      <div id="update-progress" class="modal-progress" hidden>
+        <div class="progress-track"><div id="update-bar" class="progress-bar"></div></div>
+        <p id="update-progress-text" class="muted small">—</p>
+      </div>
 
       <div class="modal-actions">
         <button id="update-get" class="btn btn-primary">—</button>
