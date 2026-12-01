@@ -588,6 +588,19 @@ select.select { display: none; }
 .modal-update .modal-actions[hidden] { display: none; }
 .modal-update .modal-actions[hidden] ~ .update-link:empty { display: none; }
 .update-meta[hidden] + .modal-progress { margin-top: 4px; }
+.update-note {
+  margin: -6px 0 18px; padding: 9px 12px;
+  font-size: 12px; line-height: 1.55; color: var(--muted); text-align: left;
+  border-left: 2px solid var(--frost); background: rgba(255, 255, 255, 0.03);
+  overflow-wrap: anywhere;
+}
+.update-note.is-warn { border-left-color: var(--danger); }
+.update-note[hidden] { display: none; }
+#update-admin .shield { color: var(--frost); }
+#update-admin[hidden] { display: none; }
+/* Three buttons: the main action gets its own row. */
+.modal-actions.is-stacked { flex-wrap: wrap; }
+.modal-actions.is-stacked .btn-primary { flex-basis: 100%; }
 .update-link {
   margin-top: 14px; font-size: 11px; color: var(--faint);
   letter-spacing: 0.02em; overflow-wrap: anywhere;

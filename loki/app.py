@@ -9,7 +9,7 @@ from .api import Api
 from .settings import SettingsManager
 
 
-def run(debug: bool = False) -> None:
+def run(debug: bool = False, update_now: bool = False) -> None:
     # Allow notification sound without a user gesture (WebView2).
     os.environ.setdefault(
         "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
@@ -17,7 +17,9 @@ def run(debug: bool = False) -> None:
     )
 
     settings = SettingsManager()
-    api = Api(settings)
+    # update_now: restarted "as administrator" to install an update that a
+    # read-only program folder kept from installing.
+    api = Api(settings, update_now=update_now)
 
     # Default size doubles as the minimum (can't shrink below it).
     default_size = (980, 900)

@@ -30,6 +30,7 @@ const state = {
   update: null,            // app update status from loki/updater (phase, latest, ...)
   updatePending: false,    // show the update modal once FFmpeg is out of the way
   updatePrompted: {},      // "<phase>:<version>" already shown this session
+  updateForced: false,     // restarted as administrator to update: dialog shown, restart done
 };
 
 /* ---------- Bridge: Python → JS events ---------- */
@@ -529,13 +530,16 @@ function setFfmpegStatus(text, cls) {
 
 /* ---------- App update (signed releases, self-install) ----------
    Phases from loki/updater: idle, checking, up_to_date, available, downloading,
-   verifying, ready, restarting, handover, rejected, error. */
-const UPD_BUSY = ["checking", "downloading", "verifying", "restarting", "handover"];
+   verifying, ready, restarting, handover, rejected, error — and, when the
+   program folder is read-only (u.fallback): saved (copy in Downloads) and
+   elevating (restart as administrator, which then installs it). */
+const UPD_BUSY = ["checking", "downloading", "verifying", "restarting", "handover", "elevating"];
 
 function wireUpdateModal() {
   $("#update-badge").addEventListener("click", openUpdateModal);
   $("#update-later").addEventListener("click", closeUpdateModal);
   $("#update-get").addEventListener("click", onUpdatePrimary);
+  $("#update-admin").addEventListener("click", onUpdateAdmin);
   $("#btn-app-update").addEventListener("click", () => whenReady(() => {
     $("#btn-app-update").disabled = true;
     api().app_update_check();
@@ -577,8 +581,19 @@ function onAppUpdate(d) {
     return;
   }
 
+  // Restarted as administrator just to update: show the progress right away
+  // and restart into the new version on its own once it is ready.
+  if (d.forced && d.latest && !state.ffmpegModalOpen) {
+    if (!modalOpen && !state.updateForced) { state.updateForced = true; openUpdateModal(); }
+    if (d.phase === "ready" && state.updateForced !== "restarted" && !state.downloading) {
+      state.updateForced = "restarted";
+      whenReady(() => api().app_update_restart());
+    }
+    return;
+  }
+
   // Pop the dialog once per version and phase; the badge stays for later.
-  if (modalOpen || !["available", "ready"].includes(d.phase)) return;
+  if (modalOpen || !["available", "ready", "saved"].includes(d.phase)) return;
   const key = d.phase + ":" + d.latest;
   if (state.updatePrompted[key] && !d.manual) return;
   state.updatePrompted[key] = true;
@@ -590,9 +605,11 @@ function onAppUpdate(d) {
 function renderUpdateBadge() {
   const badge = $("#update-badge");
   const u = state.update;
-  const shown = u && u.latest && ["available", "downloading", "verifying", "ready", "restarting"].includes(u.phase);
+  const shown = u && u.latest &&
+    ["available", "downloading", "verifying", "ready", "restarting", "saved", "elevating"].includes(u.phase);
   if (!shown) { badge.hidden = true; return; }
   if (u.phase === "ready") badge.textContent = t("upd_badge_ready", { v: u.latest });
+  else if (u.phase === "saved") badge.textContent = t("upd_badge_saved", { v: u.latest });
   else if (u.phase === "downloading") badge.textContent = t("upd_badge_downloading", { v: u.latest, pct: u.progress || 0 });
   else badge.textContent = t("upd_badge", { v: u.latest });
   badge.title = t("upd_badge_hint");
@@ -611,9 +628,11 @@ function renderUpdateSetting() {
     checking: () => t("appupd_checking"),
     up_to_date: () => t("appupd_up_to_date", { cur }),
     available: () => t("appupd_available", { v }),
-    downloading: () => t("appupd_downloading", { v, pct: u.progress || 0 }),
+    downloading: () => t(u.fallback ? "appupd_downloading_saved" : "appupd_downloading", { v, pct: u.progress || 0 }),
     verifying: () => t("appupd_verifying", { v }),
     ready: () => t("appupd_ready", { v }),
+    saved: () => t("appupd_saved", { v }),
+    elevating: () => t("appupd_elevating"),
     restarting: () => t("appupd_restarting", { v }),
     handover: () => t("appupd_restarting", { v }),
     rejected: () => t("appupd_rejected", { v }),
@@ -647,21 +666,32 @@ function renderUpdateModal() {
   meta.hidden = !date;
 
   const title = $("#update-title"), text = $("#update-text");
-  const primary = $("#update-get"), secondary = $("#update-later");
+  const primary = $("#update-get"), secondary = $("#update-later"), admin = $("#update-admin");
   const progress = $("#update-progress"), bar = $("#update-bar");
   primary.hidden = false; primary.disabled = false;
   secondary.hidden = false; secondary.disabled = false;
+  admin.hidden = true; admin.disabled = state.downloading;   // the restart would cut a download
   progress.hidden = true;
   bar.classList.remove("is-indeterminate");
   $("#update-link").textContent = "";
   const failed = u.phase === "error" || u.phase === "rejected";
   $("#update-modal .modal-update").classList.toggle("is-error", failed);
   $("#update-modal .update-glyph").textContent = failed ? "✕" : "ᛉ";
+  let note = "";
+
+  // Read-only folder: offer the restart as administrator (it installs by itself).
+  const offerAdmin = (label, hint) => {
+    if (!u.can_elevate) return false;
+    admin.hidden = false;
+    $("#update-admin-label").textContent = t(label);
+    note = state.downloading ? t("upd_busy_admin") : t(hint);
+    return true;
+  };
 
   switch (u.phase) {
     case "downloading":
       title.textContent = t("upd_title_downloading");
-      text.textContent = t("upd_text_downloading");
+      text.textContent = u.fallback ? t("upd_text_downloading_saved") : t("upd_text_downloading");
       progress.hidden = false;
       bar.style.width = (u.progress || 0) + "%";
       $("#update-progress-text").textContent = t("upd_progress", { pct: u.progress || 0 });
@@ -671,22 +701,35 @@ function renderUpdateModal() {
     case "verifying":
     case "restarting":
     case "handover":
-      title.textContent = t(u.phase === "verifying" ? "upd_title_verifying" : "upd_title_restarting");
-      text.textContent = u.phase === "verifying" ? t("upd_text_verifying") : t("upd_text_restarting", { v });
+    case "elevating": {
+      const key = { verifying: "verifying", elevating: "elevating" }[u.phase] || "restarting";
+      title.textContent = t("upd_title_" + key);
+      text.textContent = t("upd_text_" + key, { v });
       progress.hidden = false;
       bar.classList.add("is-indeterminate");
-      $("#update-progress-text").textContent =
-        t(u.phase === "verifying" ? "upd_verifying_progress" : "upd_installing_progress");
+      $("#update-progress-text").textContent = t({
+        verifying: "upd_verifying_progress", elevating: "upd_elevating_progress",
+      }[u.phase] || "upd_installing_progress");
       primary.hidden = true;
       secondary.hidden = u.phase !== "verifying";
       secondary.textContent = t("upd_hide");
       break;
+    }
     case "ready":
       title.textContent = t("upd_title_ready");
       text.textContent = state.downloading ? t("upd_busy_download") : t("upd_text_ready", { v });
       primary.textContent = t("upd_restart");
       primary.disabled = state.downloading;
       secondary.textContent = t("upd_on_close");
+      break;
+    case "saved":
+      title.textContent = t("upd_title_saved");
+      text.textContent = t("upd_text_saved", { v, path: u.path || "" });
+      primary.textContent = t("upd_reveal");
+      if (!offerAdmin("upd_admin_install", "upd_note_saved_admin")) {
+        note = t("upd_note_saved_manual", { folder: u.folder || "" });
+      }
+      secondary.textContent = t("upd_close");
       break;
     case "error":
     case "rejected":
@@ -703,20 +746,34 @@ function renderUpdateModal() {
       text.textContent = updateAvailableText(u);
       if (u.can_install) {
         primary.textContent = t("upd_install");
+      } else if (u.fallback) {
+        primary.textContent = t("upd_save");
+        offerAdmin("upd_admin", "upd_note_admin");
       } else {
         primary.textContent = t("upd_get");
         $("#update-link").textContent = u.page || "";
       }
       secondary.textContent = t("upd_later");
   }
+
+  // Why the restart as administrator did not happen (UAC prompt declined…).
+  const warn = !!u.notice && ["available", "saved"].includes(u.phase);
+  if (warn) note = t("upd_notice_" + u.notice);
+  const noteEl = $("#update-note");
+  noteEl.textContent = note;
+  noteEl.hidden = !note;
+  noteEl.classList.toggle("is-warn", warn);
+
   // No buttons (installing): drop the empty row instead of leaving a gap.
-  $("#update-modal .modal-actions").hidden = primary.hidden && secondary.hidden;
+  const actions = $("#update-modal .modal-actions");
+  actions.hidden = primary.hidden && secondary.hidden && admin.hidden;
+  actions.classList.toggle("is-stacked", !admin.hidden);
 }
 
 function updateAvailableText(u) {
   if (u.can_install) return t("upd_text_install");
   if (u.reason === "source_run") return t("upd_text_source");
-  if (u.reason === "folder_read_only") return t("upd_text_readonly");
+  if (u.reason === "folder_read_only") return t("upd_text_readonly", { folder: u.folder || "" });
   return t("upd_text_os");
 }
 
@@ -728,12 +785,22 @@ function onUpdatePrimary() {
     whenReady(() => api().app_update_restart());
     return;   // the modal follows the "restarting" phase
   }
-  if (u.phase === "available" && u.can_install) {
-    whenReady(() => api().app_update_install());
+  if (u.phase === "available" && (u.can_install || u.fallback)) {
+    whenReady(() => api().app_update_install());   // read-only folder: saved to Downloads
+    return;
+  }
+  if (u.phase === "saved") {
+    whenReady(() => api().app_update_reveal());   // the dialog stays: "install as administrator"
     return;
   }
   if (u.page) whenReady(() => api().open_url(u.page));
   closeUpdateModal();
+}
+
+function onUpdateAdmin() {
+  const u = state.update;
+  if (!u || !u.can_elevate || state.downloading) return;
+  whenReady(() => api().app_update_elevate());   // the modal follows the "elevating" phase
 }
 
 function closeUpdateModal() { $("#update-modal").hidden = true; }

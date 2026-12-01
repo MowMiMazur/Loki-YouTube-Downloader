@@ -214,6 +214,11 @@ Jeśli nowa wersja nie zgłosi gotowości w 60 s albo nie wstanie przy kolejnych
 a odrzucona wersja nie instaluje się ponownie automatycznie. Dziennik: `config/update.log`. Buildy deweloperskie
 pytają przed instalacją; uruchomienie ze źródeł tylko informuje o nowej wersji.
 
+Gdy folder programu jest tylko do odczytu (np. `C:\Program Files`), Loki nie może się sam podmienić. Na żądanie
+pobiera wtedy nową wersję do folderu **Pobrane** — sprawdzoną tak samo (podpis, SHA-256, `--self-test`) — i
+proponuje **Uruchom jako administrator**: po zgodzie w oknie UAC program startuje ponownie z flagą `--update-now`,
+bierze plik z Pobranych (po skopiowaniu obok `.exe` jeszcze raz liczy SHA-256), instaluje go i uruchamia nową wersję.
+
 ### Zastrzeżenie
 
 Loki jest wyłącznie nakładką na `yt-dlp`. Pobieraj tylko te treści, do których masz prawo, i przestrzegaj
@@ -404,6 +409,12 @@ two renames in the same folder (`Loki.exe` → hidden `Loki.old.exe`, new file �
 doesn't report ready within 60 s, or keeps failing to start, the previous one comes back and the rejected
 version is not installed again automatically. Log: `config/update.log`. Dev builds ask before installing;
 running from source only reports a new version.
+
+When the program folder is read-only (e.g. `C:\Program Files`), Loki can't replace itself. On request it
+saves the new version to the **Downloads** folder instead — checked the same way (signature, SHA-256,
+`--self-test`) — and offers **Run as administrator**: once the UAC prompt is accepted the app restarts with
+`--update-now`, takes the file from Downloads (hashing it again after copying it next to the `.exe`), installs it
+and starts the new version.
 
 ### Disclaimer
 

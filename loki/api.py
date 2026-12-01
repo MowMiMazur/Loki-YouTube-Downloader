@@ -21,13 +21,14 @@ from .updater import Updater
 
 
 class Api:
-    def __init__(self, settings: SettingsManager):
+    def __init__(self, settings: SettingsManager, update_now: bool = False):
         self.settings = settings
         self._window: webview.Window | None = None
         self._job: DownloadJob | None = None
         self.updater = Updater(
             emit=lambda event, data: self._emit(event, **data),
             quit_app=self.quit_app,
+            check_on_start=update_now,
         )
 
     def bind(self, window: "webview.Window") -> None:
@@ -252,6 +253,16 @@ class Api:
         if self._job and self._job.is_running:
             return False
         return self.updater.restart_now()
+
+    def app_update_elevate(self) -> bool:
+        """Read-only program folder: restart as administrator to self-update."""
+        if self._job and self._job.is_running:
+            return False
+        return self.updater.restart_elevated()
+
+    def app_update_reveal(self) -> bool:
+        """Show the update saved to the Downloads folder in Explorer."""
+        return self.updater.reveal_saved()
 
     def open_url(self, url: str) -> bool:
         """Open an http(s) link in the system browser."""

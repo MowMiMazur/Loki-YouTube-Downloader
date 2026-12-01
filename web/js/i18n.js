@@ -161,8 +161,9 @@ const I18N = {
       "(signature and SHA-256) and installed by the app itself.",
     upd_text_source: "A newer release has been published. Running from source, the app does not " +
       "replace itself — update the repository or download the new version.",
-    upd_text_readonly: "A newer release has been published, but the app's folder is read-only, so it " +
-      "can't replace itself. Download the new version from the program page.",
+    upd_text_readonly: "Loki's folder is read-only ({folder}), so the app can't replace itself. " +
+      "Instead, it can download the new version to your Downloads folder — checked the same way " +
+      "(signature, SHA-256, start-up test).",
     upd_text_os: "A newer release has been published. Download it from the program page.",
     upd_title_downloading: "Downloading the update",
     upd_text_downloading: "The new version downloads in the background — you can keep using the app.",
@@ -191,6 +192,31 @@ const I18N = {
     upd_status: "New version {v} is available.",
     upd_done_title: "Updated",
     upd_done_text: "Loki has been updated to version {v}.",
+    /* Read-only program folder (e.g. Program Files) */
+    upd_save: "Download to Downloads",
+    upd_admin: "Run as administrator",
+    upd_admin_install: "Install as administrator",
+    upd_reveal: "Show in folder",
+    upd_note_admin: "Tip: run Loki as administrator and it updates itself automatically — " +
+      "no copying files by hand.",
+    upd_text_downloading_saved: "The new version is being downloaded to your Downloads folder — " +
+      "you can keep using the app.",
+    upd_title_saved: "New version in your Downloads folder",
+    upd_text_saved: "Version {v} has been downloaded and checked (signature, SHA-256, start-up test):\n{path}",
+    upd_note_saved_admin: "To install it, choose “Install as administrator”: Loki restarts with " +
+      "administrator rights (Windows asks for permission), takes this file and updates itself.",
+    upd_note_saved_manual: "To install it, close Loki and replace the program file in {folder} with " +
+      "this one (keep the current file name).",
+    upd_busy_admin: "Restarting as administrator is possible once the current download has finished.",
+    upd_title_elevating: "Restarting as administrator",
+    upd_text_elevating: "Confirm in the Windows prompt (User Account Control). Loki restarts with " +
+      "administrator rights and installs version {v} by itself.",
+    upd_elevating_progress: "Waiting for permission…",
+    upd_notice_elevation_cancelled: "Administrator rights were not granted, so nothing changed. " +
+      "You can try again or install the update yourself.",
+    upd_notice_elevation_failed: "Loki could not restart as administrator. Try right-clicking " +
+      "the program file → “Run as administrator”.",
+    upd_badge_saved: "v{v} in Downloads",
 
     appupd_label: "Program updates",
     appupd_check: "Check now",
@@ -202,6 +228,9 @@ const I18N = {
     appupd_verifying: "Checking the downloaded version {v}…",
     appupd_ready: "Version {v} is ready — it installs on restart.",
     appupd_restarting: "Installing version {v}…",
+    appupd_downloading_saved: "Downloading version {v} to Downloads: {pct}%",
+    appupd_saved: "Version {v} is waiting in your Downloads folder.",
+    appupd_elevating: "Restarting as administrator…",
     appupd_rejected: "Version {v} failed to start and was rolled back; it will not be installed again automatically.",
 
     upd_err_retry_later: "The update server asked to try again later (in about {min} min).",
@@ -218,6 +247,7 @@ const I18N = {
       "Download Loki again from the program page.",
     upd_err_start_failed: "Version {v} failed to start, so the previous version was restored.",
     upd_err_internal: "Unexpected updater error — see the console.",
+    upd_err_save_failed: "The new version could not be saved to the Downloads folder.",
 
     /* Cookies — dialogs */
     cookies_import_ok_title: "Cookies loaded",
@@ -381,8 +411,9 @@ const I18N = {
       "(podpis i SHA-256) i zainstaluje.",
     upd_text_source: "Ukazało się nowsze wydanie. Uruchomiony ze źródeł program nie podmienia sam " +
       "siebie — zaktualizuj repozytorium albo pobierz nową wersję.",
-    upd_text_readonly: "Ukazało się nowsze wydanie, ale folder programu jest tylko do odczytu, więc " +
-      "program nie może się sam podmienić. Pobierz nową wersję ze strony programu.",
+    upd_text_readonly: "Folder programu jest tylko do odczytu ({folder}), więc Loki nie może sam się " +
+      "podmienić. Zamiast tego pobierze nową wersję do folderu Pobrane — sprawdzoną tak samo " +
+      "(podpis, SHA-256, test uruchomienia).",
     upd_text_os: "Ukazało się nowsze wydanie. Pobierz je ze strony programu.",
     upd_title_downloading: "Pobieranie aktualizacji",
     upd_text_downloading: "Nowa wersja pobiera się w tle — możesz dalej korzystać z programu.",
@@ -411,6 +442,31 @@ const I18N = {
     upd_status: "Dostępna nowa wersja {v}.",
     upd_done_title: "Zaktualizowano",
     upd_done_text: "Loki został zaktualizowany do wersji {v}.",
+    /* Folder programu tylko do odczytu (np. Program Files) */
+    upd_save: "Pobierz do folderu Pobrane",
+    upd_admin: "Uruchom jako administrator",
+    upd_admin_install: "Zainstaluj jako administrator",
+    upd_reveal: "Pokaż w folderze",
+    upd_note_admin: "Wskazówka: uruchom Lokiego jako administrator, a zaktualizuje się automatycznie — " +
+      "bez ręcznego podmieniania plików.",
+    upd_text_downloading_saved: "Nowa wersja pobiera się do folderu Pobrane — możesz dalej korzystać " +
+      "z programu.",
+    upd_title_saved: "Nowa wersja w folderze Pobrane",
+    upd_text_saved: "Wersja {v} została pobrana i sprawdzona (podpis, SHA-256, test uruchomienia):\n{path}",
+    upd_note_saved_admin: "Aby ją zainstalować, wybierz „Zainstaluj jako administrator”: Loki uruchomi się " +
+      "ponownie z uprawnieniami administratora (Windows poprosi o zgodę), weźmie ten plik i sam się zaktualizuje.",
+    upd_note_saved_manual: "Aby ją zainstalować, zamknij Lokiego i zastąp tym plikiem program w folderze " +
+      "{folder} (zachowaj dotychczasową nazwę pliku).",
+    upd_busy_admin: "Ponowne uruchomienie jako administrator będzie możliwe po zakończeniu bieżącego pobierania.",
+    upd_title_elevating: "Uruchamianie jako administrator",
+    upd_text_elevating: "Potwierdź w oknie Windows (Kontrola konta użytkownika). Loki uruchomi się ponownie " +
+      "z uprawnieniami administratora i sam zainstaluje wersję {v}.",
+    upd_elevating_progress: "Czekam na zgodę…",
+    upd_notice_elevation_cancelled: "Nie przyznano uprawnień administratora, więc nic się nie zmieniło. " +
+      "Możesz spróbować ponownie albo zainstalować aktualizację samodzielnie.",
+    upd_notice_elevation_failed: "Nie udało się uruchomić Lokiego jako administrator. Spróbuj: prawy " +
+      "przycisk na pliku programu → „Uruchom jako administrator”.",
+    upd_badge_saved: "v{v} w Pobranych",
 
     appupd_label: "Aktualizacje programu",
     appupd_check: "Sprawdź teraz",
@@ -422,6 +478,9 @@ const I18N = {
     appupd_verifying: "Sprawdzanie pobranej wersji {v}…",
     appupd_ready: "Wersja {v} jest gotowa — zainstaluje się po ponownym uruchomieniu.",
     appupd_restarting: "Instalowanie wersji {v}…",
+    appupd_downloading_saved: "Pobieranie wersji {v} do folderu Pobrane: {pct}%",
+    appupd_saved: "Wersja {v} czeka w folderze Pobrane.",
+    appupd_elevating: "Uruchamianie jako administrator…",
     appupd_rejected: "Wersja {v} nie uruchomiła się poprawnie i została wycofana; nie zainstaluje się ponownie automatycznie.",
 
     upd_err_retry_later: "Serwer aktualizacji prosi o ponowienie później (za ok. {min} min).",
@@ -438,6 +497,7 @@ const I18N = {
       "Pobierz Lokiego ponownie ze strony programu.",
     upd_err_start_failed: "Wersja {v} nie wystartowała, więc przywrócono poprzednią wersję.",
     upd_err_internal: "Nieoczekiwany błąd aktualizacji — szczegóły w konsoli.",
+    upd_err_save_failed: "Nie udało się zapisać nowej wersji w folderze Pobrane.",
 
     cookies_import_ok_title: "Cookies wczytane",
     cookies_import_ok_text:

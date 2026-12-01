@@ -433,12 +433,12 @@ class UpdaterTestBase(unittest.TestCase):
         store.fetched_at = time.time()          # no daily keyset refresh in tests
         return store
 
-    def updater(self, fake, can_install=(False, "source_run"), auto=False):
+    def updater(self, fake, can_install=(False, "source_run"), auto=False, **kw):
         return service.Updater(
             emit=lambda ev, data: self.events.append((ev, data)),
             quit_app=lambda: self.events.append(("quit", {})),
             folder=self.dir, client=fake, trust=self.trust(), auto_install=auto,
-            can_install=can_install,
+            can_install=can_install, **kw,
         )
 
     def release(self, version=None, product="1111222233334444", released="2026-11-30T18:00:00+00:00",
@@ -595,7 +595,9 @@ class FakeProc:
         return self.returncode
 
 
-class InstallTests(UpdaterTestBase):
+class InstallTestBase(UpdaterTestBase):
+    """A fake Loki.exe in the temp folder, run as the frozen app."""
+
     def setUp(self):
         super().setUp()
         self.exe = os.path.join(self.dir, "Loki.exe")
@@ -613,6 +615,8 @@ class InstallTests(UpdaterTestBase):
         with open(path, "rb") as f:
             return f.read()
 
+
+class InstallTests(InstallTestBase):
     def stage(self, content=b"new-exe"):
         """Run a check + download + (mocked) self-test to get a staged update."""
         def download(url, size, sha, directory):
@@ -738,6 +742,143 @@ class InstallTests(UpdaterTestBase):
         u.on_exit()
         self.assertEqual(self.read(self.exe), b"old-exe")
         self.assertIsNone(self.state()["staged"])
+
+
+# ============================================================================ #
+# Read-only program folder: save to Downloads, install after a restart as admin
+# ============================================================================ #
+class ImmediateThread:
+    def __init__(self, target, args=(), daemon=None, **kw):
+        self.target, self.args = target, args
+
+    def start(self):
+        self.target(*self.args)
+
+
+class ReadOnlyFolderTests(InstallTestBase):
+    def setUp(self):
+        super().setUp()
+        self.downloads = os.path.join(self.dir, "Downloads")
+        os.makedirs(self.downloads)
+        self.downloaded = 0
+        self.name = f"Loki-{bump(APP_VERSION)}-windows-x86_64.exe"
+        p = mock.patch.object(installer, "self_test", lambda path, version: None)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def download(self, url, size, sha, directory):
+        self.downloaded += 1
+        return stream_to_file(io.BytesIO(b"new-exe"), size, sha, directory)
+
+    def readonly(self, **kw):
+        fake = FakeClient([self.release(), self.release()], download=self.download)
+        kw.setdefault("can_elevate", True)
+        return self.updater(fake, (False, "folder_read_only"), auto=True,
+                            downloads=self.downloads, **kw)
+
+    def admin_session(self):
+        """Restarted as administrator (--update-now): the folder is writable now."""
+        fake = FakeClient([self.release()], download=self.download)
+        return self.updater(fake, (True, ""), auto=False, check_on_start=True)
+
+    def save(self):
+        u = self.readonly()
+        u._check(manual=False)
+        st = self.last()
+        self.assertEqual((st["phase"], st["fallback"], st["can_elevate"]), ("available", True, True))
+        self.assertEqual(self.downloaded, 0)              # never saved without asking
+        u._save_copy(u._offer)
+        return u
+
+    def test_saved_to_downloads_not_next_to_exe(self):
+        self.save()
+        st = self.last()
+        self.assertEqual(st["phase"], "saved")
+        self.assertEqual(st["path"], os.path.join(self.downloads, self.name))
+        self.assertEqual(self.read(st["path"]), b"new-exe")
+        self.assertEqual(os.listdir(self.downloads), [self.name])     # no temp files left
+        self.assertEqual(self.read(self.exe), b"old-exe")
+        self.assertIsNone(self.state().get("staged"))
+        self.assertEqual(self.state()["saved"]["version"], bump(APP_VERSION))
+
+    def test_identical_file_in_downloads_is_reused(self):
+        with open(os.path.join(self.downloads, self.name), "wb") as f:
+            f.write(b"new-exe")
+        self.save()
+        self.assertEqual(self.downloaded, 0)
+        self.assertEqual(self.last()["path"], os.path.join(self.downloads, self.name))
+
+    def test_other_file_with_same_name_is_kept(self):
+        with open(os.path.join(self.downloads, self.name), "wb") as f:
+            f.write(b"something else")
+        self.save()
+        stem = self.name[:-len(".exe")]
+        self.assertEqual(self.last()["path"], os.path.join(self.downloads, f"{stem} (1).exe"))
+        self.assertEqual(self.read(os.path.join(self.downloads, self.name)), b"something else")
+
+    def test_saved_copy_shown_after_restart_and_on_next_check(self):
+        self.save()
+        u = self.readonly()
+        u._scheduler = object()                            # no background schedule in tests
+        self.assertEqual(u.start()["phase"], "saved")
+        u._check(manual=True)
+        self.assertEqual(self.last()["phase"], "saved")
+        self.assertEqual(self.downloaded, 1)
+
+    def test_admin_session_installs_from_the_saved_copy(self):
+        self.save()
+        u = self.admin_session()
+        u._check(manual=True)
+        self.assertEqual(self.last()["phase"], "ready")
+        self.assertTrue(self.last()["forced"])
+        self.assertEqual(self.downloaded, 1)               # copied, not downloaded again
+        self.assertEqual(self.read(self.state()["staged"]["path"]), b"new-exe")
+
+    def test_tampered_saved_copy_is_downloaded_again(self):
+        self.save()
+        with open(self.state()["saved"]["path"], "r+b") as f:
+            f.write(b"evil-ex")                            # same size, other bytes
+        u = self.admin_session()
+        u._check(manual=True)
+        self.assertEqual(self.last()["phase"], "ready")
+        self.assertEqual(self.downloaded, 2)
+        self.assertEqual(self.read(self.state()["staged"]["path"]), b"new-exe")
+
+    def test_declined_uac_prompt_keeps_running(self):
+        u = self.save()
+        with mock.patch.object(installer, "launch_elevated", lambda exe, args: "elevation_cancelled"):
+            u._elevate()
+        st = self.last()
+        self.assertEqual((st["phase"], st["notice"]), ("saved", "elevation_cancelled"))
+        self.assertNotIn(("quit", {}), self.events)
+
+    def test_restart_as_admin_asks_for_update_now_and_quits(self):
+        u = self.save()
+        calls = []
+        with mock.patch.object(installer, "launch_elevated",
+                               lambda exe, args: calls.append((exe, args))):
+            u._elevate()
+        self.assertEqual(calls, [(self.exe, ["--update-now"])])
+        self.assertIn(("quit", {}), self.events)
+
+    def test_no_admin_offer_when_already_elevated(self):
+        u = self.readonly(can_elevate=False)
+        self.assertFalse(u.restart_elevated())
+        u._check(manual=True)
+        self.assertFalse(self.last()["can_elevate"])
+
+    def test_confirmed_update_removes_the_saved_copy(self):
+        self.save()
+        saved = self.state()["saved"]["path"]
+        u = self.admin_session()
+        u._check(manual=True)
+        u.on_exit()
+        version = bump(APP_VERSION)
+        with mock.patch.object(service, "APP_VERSION", version), \
+                mock.patch.object(service.threading, "Thread", ImmediateThread):
+            self.assertEqual(u.confirm_startup(), version)
+        self.assertFalse(os.path.exists(saved))
+        self.assertIsNone(self.state()["saved"])
 
 
 # ============================================================================ #

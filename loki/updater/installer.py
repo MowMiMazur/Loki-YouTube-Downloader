@@ -164,6 +164,57 @@ def launch(exe: str) -> subprocess.Popen:
     )
 
 
+_SE_ERR_ACCESSDENIED = 5      # ShellExecute's answer when the UAC prompt is declined
+
+
+def launch_elevated(exe: str, args: list[str]) -> str | None:
+    """Start `exe args` "as administrator" (UAC prompt). None on success,
+    otherwise "elevation_cancelled" or "elevation_failed"."""
+    if os.name != "nt":
+        return "elevation_failed"
+    from ctypes import wintypes
+
+    previous = os.environ.get("PYINSTALLER_RESET_ENVIRONMENT")
+    os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"    # in case the environment is inherited
+    com = None
+    try:
+        windll = ctypes.windll  # type: ignore[attr-defined]
+        # ShellExecute from a worker thread: COM first (STA, no OLE1 DDE).
+        com = windll.ole32.CoInitializeEx(None, 0x2 | 0x4)
+        user32 = windll.user32
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        owner = user32.GetForegroundWindow()       # the app's window: UAC prompt in front of it
+        shell_execute = windll.shell32.ShellExecuteW
+        shell_execute.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                                  wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_int]
+        shell_execute.restype = ctypes.c_void_p
+        rc = shell_execute(owner, "runas", exe, subprocess.list2cmdline(args),
+                           os.path.dirname(exe), 1) or 0
+    except Exception:  # noqa: BLE001
+        return "elevation_failed"
+    finally:
+        if com in (0, 1):                          # S_OK / S_FALSE: balance it
+            ctypes.windll.ole32.CoUninitialize()  # type: ignore[attr-defined]
+        if previous is None:
+            os.environ.pop("PYINSTALLER_RESET_ENVIRONMENT", None)
+        else:
+            os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = previous
+    if rc > 32:
+        return None
+    return "elevation_cancelled" if rc == _SE_ERR_ACCESSDENIED else "elevation_failed"
+
+
+def reveal(path: str) -> bool:
+    """Open Explorer with `path` selected."""
+    if os.name != "nt" or not os.path.exists(path):
+        return False
+    try:
+        subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
+    except OSError:
+        return False
+    return True
+
+
 def kill_tree(pid: int) -> None:
     try:
         subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], creationflags=_NO_WINDOW,
@@ -178,6 +229,20 @@ def kill_tree(pid: int) -> None:
 def stage(downloaded: str, staged: str) -> None:
     _move(downloaded, staged)
     hide(staged)
+
+
+def unique_path(folder: str, name: str) -> str:
+    """folder/name, or "name (1).exe", "name (2).exe"… when it is taken."""
+    stem, ext = os.path.splitext(name)
+    path, n = os.path.join(folder, name), 1
+    while os.path.exists(path):
+        path, n = os.path.join(folder, f"{stem} ({n}){ext}"), n + 1
+    return path
+
+
+def place(downloaded: str, final: str) -> None:
+    """Give a verified download its final, visible name (Downloads fallback)."""
+    _move(downloaded, final)
 
 
 def swap(staged: str, exe: str, old: str) -> None:
@@ -224,7 +289,11 @@ def cleanup(exe: str | None = None, max_age: int = 3600) -> None:
     exe = exe or target()
     for kind in ("old", "failed"):
         remove(sibling(kind, exe))
-    folder = os.path.dirname(exe)
+    cleanup_temp(os.path.dirname(exe), max_age)
+
+
+def cleanup_temp(folder: str, max_age: int = 3600) -> None:
+    """Partial downloads left behind by a crash (never anything else)."""
     try:
         names = os.listdir(folder)
     except OSError:

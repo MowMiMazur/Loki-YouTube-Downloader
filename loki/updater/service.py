@@ -6,6 +6,12 @@ Flow (release builds):
   Loki.new.exe -> the user restarts now (watched handover with rollback) or the
   swap happens when the app closes (rollback on the next starts if needed).
 Dev builds and source runs never install on their own.
+
+Read-only folder (e.g. Program Files): the app can't replace itself. On request
+the same verified download (signature, size, SHA-256, self-test) is saved to the
+user's Downloads folder instead, and the app offers to restart "as
+administrator" (`--update-now`): the elevated instance takes the saved copy
+(re-hashed after copying next to the exe), installs it and restarts into it.
 """
 
 import logging
@@ -20,7 +26,7 @@ from typing import Callable
 from .. import APP_NAME, APP_VERSION, IS_DEV, paths
 from . import config, installer, manifest
 from .client import (Client, DownloadInvalid, LinkExpired, Rejected, RetryLater, Transient,
-                     UpdateError)
+                     UpdateError, stream_to_file)
 from .installer import InstallError
 from .manifest import ManifestError, version_tuple
 from .storage import read_json, write_json
@@ -161,7 +167,8 @@ class Updater:
                  quit_app: Callable[[], None] | None = None,
                  folder: str | None = None, client: Client | None = None,
                  trust: TrustStore | None = None, auto_install: bool | None = None,
-                 can_install: tuple[bool, str] | None = None):
+                 can_install: tuple[bool, str] | None = None, check_on_start: bool = False,
+                 can_elevate: bool | None = None, downloads: str | None = None):
         self.folder = folder or paths.config_dir()
         _setup_file_log(self.folder)
         self._emit_cb = emit
@@ -171,6 +178,16 @@ class Updater:
         self.cache_path = os.path.join(self.folder, "update_cache.json")
         self.auto_install = (not IS_DEV) if auto_install is None else auto_install
         self.can_install, self.install_reason = can_install or installer.can_self_install()
+        # Read-only folder: the update can still be saved to Downloads, and a
+        # restart as administrator (when not elevated already) installs it.
+        self.fallback = not self.can_install and self.install_reason == "folder_read_only"
+        if can_elevate is None:
+            can_elevate = (self.fallback and os.name == "nt" and paths.is_frozen()
+                           and not paths.is_elevated())
+        self.can_elevate = can_elevate
+        self._downloads = downloads
+        # Started with --update-now (restart as administrator): check right away.
+        self.forced = check_on_start
         self.page = config.PAGE_FALLBACK
 
         self._lock = threading.Lock()
@@ -197,6 +214,10 @@ class Updater:
             "reason": self.install_reason,
             "auto": self.auto_install,
             "page": self.page,
+            "fallback": self.fallback,
+            "can_elevate": self.can_elevate,
+            "forced": self.forced,
+            "folder": os.path.dirname(installer.target()),
             **extra,
         }
 
@@ -210,6 +231,11 @@ class Updater:
 
     def status(self) -> dict:
         return dict(self._status)
+
+    def downloads_dir(self) -> str:
+        if self._downloads is None:
+            self._downloads = paths.downloads_dir()
+        return self._downloads
 
     def _begin(self) -> bool:
         with self._lock:
@@ -251,6 +277,7 @@ class Updater:
         if not (isinstance(pending, dict) and pending.get("version") == APP_VERSION
                 and installer.same_path(pending.get("target", ""), exe)):
             return None
+        saved = state.get("saved") if isinstance(state.get("saved"), dict) else None
 
         state.update({
             "installed": APP_VERSION,
@@ -261,6 +288,7 @@ class Updater:
             "installed_at": int(time.time()),
             "pending": None,
             "staged": None,
+            "saved": None,
         })
         history = [h for h in state.get("history") or [] if isinstance(h, dict)]
         history.append({"version": APP_VERSION, "released": pending.get("released"),
@@ -274,6 +302,8 @@ class Updater:
         old = installer.sibling("old", exe)
         # The previous version may still be running its watchdog for a moment.
         threading.Thread(target=installer.remove, args=(old, 60), daemon=True).start()
+        if saved and saved.get("version") == APP_VERSION:
+            threading.Thread(target=_remove_saved_copy, args=(saved,), daemon=True).start()
         return APP_VERSION
 
     def start(self) -> dict:
@@ -283,6 +313,11 @@ class Updater:
         if staged:
             self._set("ready", latest=staged["version"], released_at=staged["released"],
                       notes=staged.get("notes") or "")
+        elif self.fallback:
+            saved = self._saved(state)
+            if saved:
+                self._set("saved", latest=saved["version"], released_at=saved.get("released") or "",
+                          notes=saved.get("notes") or "", path=saved["path"])
         if self._scheduler is None:
             self._scheduler = threading.Thread(target=self._schedule_loop, daemon=True,
                                                name="loki-update-schedule")
@@ -294,10 +329,26 @@ class Updater:
         return self._spawn(self._check, True)
 
     def install_now(self) -> bool:
-        """Download + stage the offered version (dev builds, auto-install off)."""
-        if not self.can_install or self._offer is None:
+        """Download + stage the offered version (dev builds, auto-install off) —
+        or, in a read-only folder, save it to the Downloads folder."""
+        if self._offer is None:
             return False
-        return self._spawn(self._download_and_stage, self._offer)
+        if self.can_install:
+            return self._spawn(self._download_and_stage, self._offer)
+        if self.fallback:
+            return self._spawn(self._save_copy, self._offer)
+        return False
+
+    def restart_elevated(self) -> bool:
+        """Restart "as administrator" so the app can update itself."""
+        if not self.can_elevate:
+            return False
+        return self._spawn(self._elevate)
+
+    def reveal_saved(self) -> bool:
+        """Show the copy saved to Downloads in Explorer."""
+        saved = self._saved(_load_state(self.folder))
+        return bool(saved) and installer.reveal(saved["path"])
 
     def restart_now(self) -> bool:
         return self._spawn(self._handover)
@@ -326,8 +377,10 @@ class Updater:
     # Schedule
     # ------------------------------------------------------------------ #
     def _schedule_loop(self) -> None:
+        manual = self.forced         # restarted as administrator to update: don't wait a day
         while True:
-            self._spawn(self._check, False)
+            self._spawn(self._check, manual)
+            manual = False
             self._wake.wait(600)
             self._wake.clear()
 
@@ -438,10 +491,14 @@ class Updater:
         staged = self._verified_staged(state)
         if staged and staged["version"] == offer.version:
             self._set("ready", **self._offer_info(offer))
-        elif self.can_install and self.auto_install:
+        elif self.can_install and (self.auto_install or self.forced):
             self._download_and_stage(offer)
         else:
-            self._set("available", manual=manual, **self._offer_info(offer))
+            saved = self._saved(state, offer.version) if self.fallback else None
+            if saved:
+                self._set("saved", manual=manual, path=saved["path"], **self._offer_info(offer))
+            else:
+                self._set("available", manual=manual, **self._offer_info(offer))
 
     def _refresh_keys(self, unknown: bool) -> None:
         now = time.time()
@@ -518,8 +575,10 @@ class Updater:
     # ------------------------------------------------------------------ #
     # Download + stage
     # ------------------------------------------------------------------ #
-    def _download_and_stage(self, offer: Offer) -> None:
-        folder = os.path.dirname(installer.target())
+    def _fetch(self, offer: Offer, folder: str, reuse: str | None = None) -> tuple[str, Offer] | None:
+        """The release file as a temp file in `folder`, size and SHA-256 checked
+        against the signed manifest. `reuse` (the copy saved to Downloads) is
+        copied instead of downloaded when it still matches. None: status is set."""
         last = {"pct": -1}
 
         def progress(done: int, total: int) -> None:
@@ -529,6 +588,17 @@ class Updater:
                 self._set("downloading", progress=pct, **self._offer_info(offer))
 
         progress(0, offer.file.size)
+        if reuse:
+            try:
+                with open(reuse, "rb") as src:
+                    path = stream_to_file(src, offer.file.size, offer.file.sha256, folder, progress)
+                self._log("took %s from %s, size and SHA-256 match", offer.file.name,
+                          os.path.dirname(reuse))
+                return path, offer
+            except (OSError, UpdateError) as exc:
+                self._log("saved copy not usable (%s) — downloading", exc, level=logging.WARNING)
+                last["pct"] = -1
+
         started = time.monotonic()
         path = None
         for attempt in range(2):
@@ -540,22 +610,22 @@ class Updater:
                 self._log("download link %s, asking again", exc.code)
                 if attempt:
                     self._set("error", code="download_failed", **self._offer_info(offer))
-                    return
+                    return None
                 try:
                     fresh = self._fetch_offer(_load_state(self.folder), use_cache=False)
                 except (UpdateError, ManifestError) as err:
                     self._log("re-check failed: %s", err, level=logging.ERROR)
                     self._set("error", code="download_failed", **self._offer_info(offer))
-                    return
+                    return None
                 if fresh is None or fresh.version != offer.version:
                     self._set("idle")
-                    return
+                    return None
                 offer = self._offer = fresh
             except DownloadInvalid as exc:
                 self._log("download of %s rejected: %s — file deleted", offer.file.name, exc,
                           level=logging.ERROR)
                 self._set("error", code="download_invalid", **self._offer_info(offer))
-                return
+                return None
             except UpdateError as exc:
                 state = _load_state(self.folder)
                 if isinstance(exc, RetryLater):
@@ -565,23 +635,38 @@ class Updater:
                 _save_state(self.folder, state)
                 self._log("download failed: %s", exc, level=logging.WARNING)
                 self._set("error", code="download_failed", **self._offer_info(offer))
-                return
+                return None
         if path is None:
-            return
+            return None
         self._log("downloaded %s, size and SHA-256 match (%.1fs)",
                   offer.file.name, time.monotonic() - started)
+        return path, offer
 
+    def _self_test(self, path: str, offer: Offer, remove: bool = True) -> bool:
         self._set("verifying", **self._offer_info(offer))
         try:
             installer.self_test(path, offer.version)
         except InstallError as exc:
-            installer.remove(path, attempts=5)
+            if remove:
+                installer.remove(path, attempts=5)
             state = _load_state(self.folder)
             _reject(state, offer.version)
             _save_state(self.folder, state)
             self._log("%s failed its self-test (%s) — not installed", offer.version, exc,
                       level=logging.ERROR)
             self._set("error", code="self_test_failed", **self._offer_info(offer))
+            return False
+        return True
+
+    def _download_and_stage(self, offer: Offer) -> None:
+        state = _load_state(self.folder)
+        saved = self._saved(state, offer.version)
+        got = self._fetch(offer, os.path.dirname(installer.target()),
+                          reuse=saved["path"] if saved else None)
+        if got is None:
+            return
+        path, offer = got
+        if not self._self_test(path, offer):
             return
 
         staged_path = installer.sibling("new")
@@ -602,6 +687,94 @@ class Updater:
         _save_state(self.folder, state)
         self._log("%s is ready to install", offer.version)
         self._set("ready", **self._offer_info(offer))
+
+    # ------------------------------------------------------------------ #
+    # Read-only folder: save to Downloads, or restart as administrator
+    # ------------------------------------------------------------------ #
+    def _saved(self, state: dict, version: str | None = None) -> dict | None:
+        """The copy saved to Downloads, if it is still there and still worth
+        offering (newer than this version, not rejected; `version` if given).
+        Size only — whoever installs it hashes it again."""
+        saved = state.get("saved")
+        if not isinstance(saved, dict):
+            return None
+        try:
+            ok = (_newer(saved["version"], APP_VERSION)
+                  and saved["version"] not in state["rejected"]
+                  and (version is None or saved["version"] == version)
+                  and os.path.getsize(saved["path"]) == saved["size"])
+        except (KeyError, TypeError, OSError):
+            ok = False
+        if ok:
+            return saved
+        state["saved"] = None
+        _save_state(self.folder, state)
+        return None
+
+    def _save_copy(self, offer: Offer) -> None:
+        folder = self.downloads_dir()
+        info = self._offer_info(offer)
+        state = _load_state(self.folder)
+        saved = self._saved(state, offer.version)
+        if saved:
+            self._set("saved", path=saved["path"], **info)
+            return
+        installer.cleanup_temp(folder)
+
+        # Already there (an earlier save, or fetched from the program page)?
+        name = os.path.basename(offer.file.name)
+        existing = os.path.join(folder, name)
+        try:
+            same = _file_sha256(existing, offer.file.size) == offer.file.sha256
+        except OSError:
+            same = False
+
+        if same:
+            self._log("%s is already in %s, SHA-256 matches", name, folder)
+            if not self._self_test(existing, offer, remove=False):
+                return
+            final = existing
+        else:
+            got = self._fetch(offer, folder)
+            if got is None:
+                return
+            path, offer = got
+            if not self._self_test(path, offer):
+                return
+            final = installer.unique_path(folder, name)
+            try:
+                installer.place(path, final)
+            except OSError as exc:
+                installer.remove(path)
+                self._log("could not save to %s: %s", folder, exc, level=logging.ERROR)
+                self._set("error", code="save_failed", **info)
+                return
+
+        state = _load_state(self.folder)
+        state["saved"] = {
+            "version": offer.version, "released": offer.released, "notes": offer.notes,
+            "name": offer.file.name, "size": offer.file.size, "sha256": offer.file.sha256,
+            "path": final,
+        }
+        _save_state(self.folder, state)
+        self._log("%s saved to %s (the program folder is read-only)", offer.version, final)
+        self._set("saved", path=final, **info)
+
+    def _elevate(self) -> None:
+        before = self.status()
+        keep = {k: before[k] for k in ("latest", "released_at", "notes", "path") if k in before}
+        self._set("elevating", **keep)
+        error = installer.launch_elevated(installer.target(), ["--update-now"])
+        if error:
+            self._log("restart as administrator: %s", error, level=logging.WARNING)
+            # Back to where the user was, with a note why nothing happened.
+            self._status = dict(before, notice=error)
+            if self._emit_cb:
+                self._emit_cb("app-update", dict(self._status))
+            return
+        self._log("restarting as administrator to install the update")
+        if self._quit:
+            self._quit()
 
     def _verified_staged(self, state: dict) -> dict | None:
         """The staged file re-checked from scratch (signature, anti-rollback, hash)."""
@@ -721,6 +894,17 @@ def _newer(a: str, b: str) -> bool:
         return version_tuple(a) > version_tuple(b)
     except ManifestError:
         return False
+
+
+def _remove_saved_copy(saved: dict) -> None:
+    """After a confirmed update: delete the copy we saved to Downloads, but
+    only while it is still exactly the file we put there."""
+    try:
+        path = saved["path"]
+        if _file_sha256(path, int(saved["size"])) == saved["sha256"]:
+            installer.remove(path, attempts=3)
+    except (KeyError, TypeError, ValueError, OSError):
+        pass
 
 
 def _file_sha256(path: str, expected_size: int) -> str:

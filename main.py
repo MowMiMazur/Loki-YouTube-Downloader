@@ -21,7 +21,8 @@ def main() -> int:
 
     from loki.app import run
 
-    run()
+    # `--update-now`: restarted as administrator to install an update.
+    run(update_now="--update-now" in sys.argv[1:])
     return 0
 
 
