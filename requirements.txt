@@ -2,7 +2,7 @@ pywebview>=6.2.1
 # build.ps1 upgrades this to the newest stable yt-dlp at build time. 2026.11.23
 # is the first stable that downloads DASH streams again after YouTube's
 # August 2026 change (earlier stables fail with HTTP 403).
-yt-dlp>=2026.11.23
+yt-dlp>=2026.12.6
 pillow
 # Ed25519 signature checks of app updates (loki/updater).
-PyNaCl>=1.5
+PyNaCl>=1.6.2
